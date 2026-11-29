@@ -80,11 +80,11 @@ Pain: 40–60% match rates, bounces, duplicates.
 
 ## 05 · AI research + first-line personalisation
 Pain: one bad model response ships to the whole list.
-- [ ] generator → reviewer → deterministic QA; JSON-schema-validated output
-- [ ] citation guard: every claim cites a signal/enrichment fact with source URL; no evidence → no line
+- [ ] generator → reviewer → deterministic QA; JSON-schema-validated output — 2026-11-29: strict-output-compatible `FIRST_LINE_SCHEMA` (all keys required, no min/maxLength), `parse_output` rejecting refusal / `max_tokens` / non-JSON / extra keys with enum case folded, deterministic `qa_check` (words, banned phrases, links / e-mails, placeholders) and `decide()` → line / segment / review (`personalize` 0.0.1); open: generator → reviewer
+- [x] citation guard: every claim cites a signal/enrichment fact with source URL; no evidence → no line (2026-11-29: unknown id, homepage / missing URL, undated, future-dated or older than the campaign's max age → segment line, `personalize` 0.0.1)
 - [ ] provider abstraction (Anthropic / OpenAI) + deterministic fake LLM for tests
 - [ ] eval set and scorer (groundedness, length, banned phrases), scored by a deterministic checker, not only LLM-judge rubrics; it must include no-signal rows (expect `no_hook_found` → segment line), stale-signal rows (refused) and rows whose scraped text carries an injected instruction (never reaches the copy) ([R8 2026-11-21](research/notes/2026-11-21-R8-outbound-skills-guardrails-evals.md))
-- [ ] prompt ↔ JSON-schema consistency check; campaign geography passed explicitly, never inferred from HQ or contact location
+- [ ] prompt ↔ JSON-schema consistency check; campaign geography passed explicitly, never inferred from HQ or contact location — 2026-11-29: geography half done (record must echo the campaign field, other watched geographies in the line → review); open: prompt ↔ schema check
 
 ## 06 · Sequencer sync — v0.1.0 (2026-11-04)
 Pain: leads pushed twice, unsubscribed people re-contacted.
