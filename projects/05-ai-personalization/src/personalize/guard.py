@@ -15,6 +15,22 @@ from .facts import Fact, is_evidence_url
 from .schema import FirstLineRecord, LineStatus
 
 
+def fact_problems(fact: Fact, today: date, max_age_days: int) -> tuple[str, ...]:
+    """Why a fact cannot back a claim (empty = usable): no evidence URL, no date, a date
+    in the future or older than the campaign allows."""
+    problems: list[str] = []
+    if not is_evidence_url(fact.source_url):
+        problems.append("no_evidence_url")
+    when = fact.evidence_date
+    if when is None:
+        problems.append("undated")
+    elif when > today:
+        problems.append("future_dated")
+    elif (today - when).days > max_age_days:
+        problems.append("stale")
+    return tuple(problems)
+
+
 @dataclass(frozen=True)
 class GuardResult:
     ok: bool
@@ -39,13 +55,5 @@ def citation_guard(
         if fact is None:
             reasons.append(f"unknown_fact:{fid}")
             continue
-        if not is_evidence_url(fact.source_url):
-            reasons.append(f"no_evidence_url:{fid}")
-        when = fact.evidence_date
-        if when is None:
-            reasons.append(f"undated:{fid}")
-        elif when > today:
-            reasons.append(f"future_dated:{fid}")
-        elif (today - when).days > max_age_days:
-            reasons.append(f"stale:{fid}")
+        reasons.extend(f"{p}:{fid}" for p in fact_problems(fact, today, max_age_days))
     return GuardResult(not reasons, tuple(reasons))

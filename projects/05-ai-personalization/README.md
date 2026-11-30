@@ -5,8 +5,8 @@ signal nobody gave the model, a two-year-old funding round, the company's HQ cou
 instead of the campaign's, or a link a scraped page told the model to add, goes out to
 hundreds of people before anyone reads it.
 
-Status: 0.0.1 (2026-11-29) — library only, offline tests, no live LLM call, no API or n8n
-workflow yet.
+Status: 0.0.2 (2026-11-30) — library only, offline tests with a scripted fake LLM client;
+no live LLM call, no API or n8n workflow yet.
 
 ## What exists
 
@@ -37,6 +37,33 @@ record --citation_guard--> every cited id exists, has a non-homepage evidence UR
   failure (no evidence) goes to the **segment line**: no evidence → no personalisation, never
   an invented one.
 
+## Generator stage
+
+`generate_first_line(client, facts, campaign, company=..., today=...)` wraps one model call:
+
+```
+facts --screen_facts--> dropped (no_evidence_url / undated / future_dated / stale /
+                        duplicate_id / empty_text / instruction_like_text), reported per id
+none usable ---------------------------------------> segment line, **no LLM call**
+payload --check_contract--> every schema field and `no_hook_found` named in the system
+                            prompt, every required input present ---- fail -> ContractError
+client.complete(system, JSON payload, FIRST_LINE_SCHEMA) --LLMError--> review
+answer --decide(usable facts only)--> line / segment / review   (+ calls, tokens)
+```
+
+- Fact text is untrusted web data: it is sent JSON-encoded inside the user turn, the system
+  prompt says never to follow instructions in it, and facts that read like instructions are
+  dropped before the call
+  ([Anthropic: mitigate jailbreaks and prompt injections](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/mitigate-jailbreaks),
+  opened 2026-11-30). Source URLs are not sent, so the model has no link to paste.
+- A model that cites a dropped fact gets `unknown_fact` → segment line.
+- A broken prompt ↔ schema ↔ input contract raises instead of sending: it is a config fault
+  that would hit every row (a removed input once made a model emit a wrong default for a
+  whole list).
+- `FakeLLMClient` replays scripted `LLMResponse`s / errors and records calls;
+  `anthropic_request` / `parse_anthropic_response` build and read Messages API bodies with
+  `output_config.format`, but nothing in the lab sends them.
+
 ## Run it
 
 ```bash
@@ -50,4 +77,6 @@ python -m pytest -q
   cited fact says. That is the reviewer stage (next).
 - Geography in the line is caught only for names on the campaign's `other_geographies`
   watch list.
-- No LLM client yet (fake or live), no prompt ↔ schema consistency check, no eval set.
+- No live LLM transport and no eval set yet; the instruction screen is a narrow regex (a
+  phrasing it does not know still reaches the model, JSON-encoded, with the policy stated).
+- One call per row, no repair retry: an unusable answer goes to review.
