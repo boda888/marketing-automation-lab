@@ -15,7 +15,17 @@ from .generator import (
 )
 from .guard import GuardResult, citation_guard, fact_problems
 from .llm import FakeLLMClient, LLMClient, LLMError, LLMResponse
+from .pipeline import personalise
 from .qa import Campaign, QaResult, qa_check
+from .reviewer import (
+    REVIEW_SCHEMA,
+    REVIEWER_SYSTEM,
+    ReviewResult,
+    numbers_in,
+    parse_review,
+    review_line,
+    unsupported_numbers,
+)
 from .schema import (
     FIRST_LINE_SCHEMA,
     FirstLineRecord,
@@ -24,11 +34,19 @@ from .schema import (
     parse_output,
 )
 
-__version__ = "0.0.2"
+__version__ = "0.0.3"
 
 __all__ = [
     "FIRST_LINE_SCHEMA",
     "GENERATOR_SYSTEM",
+    "REVIEWER_SYSTEM",
+    "REVIEW_SCHEMA",
+    "ReviewResult",
+    "numbers_in",
+    "parse_review",
+    "personalise",
+    "review_line",
+    "unsupported_numbers",
     "ContractError",
     "DroppedFact",
     "FakeLLMClient",

@@ -5,7 +5,7 @@ signal nobody gave the model, a two-year-old funding round, the company's HQ cou
 instead of the campaign's, or a link a scraped page told the model to add, goes out to
 hundreds of people before anyone reads it.
 
-Status: 0.0.2 (2026-11-30) — library only, offline tests with a scripted fake LLM client;
+Status: 0.0.3 (2026-11-30) — library only, offline tests with a scripted fake LLM client;
 no live LLM call, no API or n8n workflow yet.
 
 ## What exists
@@ -64,6 +64,24 @@ answer --decide(usable facts only)--> line / segment / review   (+ calls, tokens
   `anthropic_request` / `parse_anthropic_response` build and read Messages API bodies with
   `output_config.format`, but nothing in the lab sends them.
 
+## Reviewer stage
+
+`personalise(generator, reviewer, facts, campaign, company=..., today=...)` runs the
+generator, then `review_line()` on a `line` decision:
+
+```
+numbers in the line (digits, "two".."twenty"; "one" is idiom) not in a cited fact's text
+    -------------------------------------------> segment line, **no reviewer call**
+reviewer(line + cited facts only, JSON) -> REVIEW_SCHEMA {verdict, unsupported_claims, reason}
+    unsupported (with the claims) -------------> segment line
+    refusal / max_tokens / bad or contradictory JSON / LLMError -> review
+    supported ---------------------------------> the line ships
+```
+
+Counts and amounts are compared in code, never left to a model (the failure where a model
+did signal arithmetic wrong and still rated every line "Strong"). Usage (calls, tokens) is
+summed over both stages, so cost per row is one number.
+
 ## Run it
 
 ```bash
@@ -73,8 +91,10 @@ python -m pytest -q
 
 ## Limits
 
-- The guard checks citations structurally; it does not check that the line *says* what the
-  cited fact says. That is the reviewer stage (next).
+- The guard checks citations structurally; whether the line *says* what the cited fact says
+  rests on the number check plus a reviewer model, whose verdict is only as good as that
+  model (no eval set yet to measure it). A year or number in the line that no cited fact
+  contains sends the row to the segment line even when it is harmless.
 - Geography in the line is caught only for names on the campaign's `other_geographies`
   watch list.
 - No live LLM transport and no eval set yet; the instruction screen is a narrow regex (a
