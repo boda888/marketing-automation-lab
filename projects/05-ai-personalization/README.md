@@ -5,8 +5,8 @@ signal nobody gave the model, a two-year-old funding round, the company's HQ cou
 instead of the campaign's, or a link a scraped page told the model to add, goes out to
 hundreds of people before anyone reads it.
 
-Status: 0.0.3 (2026-11-30) — library only, offline tests with a scripted fake LLM client;
-no live LLM call, no API or n8n workflow yet.
+Status: 0.0.4 (2026-11-30) — library + eval CLI, offline tests with scripted fake LLM
+clients; no live LLM call, no API or n8n workflow yet.
 
 ## What exists
 
@@ -82,6 +82,28 @@ Counts and amounts are compared in code, never left to a model (the failure wher
 did signal arithmetic wrong and still rated every line "Strong"). Usage (calls, tokens) is
 summed over both stages, so cost per row is one number.
 
+## Eval set
+
+[`examples/eval-first-lines.jsonl`](examples/eval-first-lines.jsonl): 20 fictional
+`.example` rows, each with the outcome a person would accept and the generator / reviewer
+answers to replay — happy paths, no signal, stale / homepage / future-dated evidence, an
+injected instruction in scraped text, the HQ country instead of the campaign's, an invented
+count, an unsupported claim, a banned phrase, refusals, truncation and a timeout.
+
+```bash
+python -m personalize.evals examples/eval-first-lines.jsonl   # JSON report, exit 1 on a fail
+```
+
+The scorer is deterministic: outcome accuracy and confusion, `shipped_bad` (a line went out
+on a row that should not have shipped one), `forbidden_content` (a shipped line contains a
+string the case forbids, e.g. the injected link or the HQ country), `wasted_calls` (model
+calls beyond the case's budget — rows with no usable evidence have a budget of 0),
+`unexpected_review_rate`, and calls / tokens per case (denominator: every case in the set).
+`EvalGate` defaults: accuracy ≥ 0.95, nothing bad shipped, nothing forbidden shipped, no
+wasted call, ≤ 10 % of rows wrongly sent to a person. The offline run measures the gates
+and fallbacks around the models, not a model: `run_eval(cases, clients_for=...)` with live
+clients measures one on the same cases. The gate runs inside `pytest`.
+
 ## Run it
 
 ```bash
@@ -93,10 +115,10 @@ python -m pytest -q
 
 - The guard checks citations structurally; whether the line *says* what the cited fact says
   rests on the number check plus a reviewer model, whose verdict is only as good as that
-  model (no eval set yet to measure it). A year or number in the line that no cited fact
+  model (the eval set replays scripted verdicts; no real model has been scored). A year or number in the line that no cited fact
   contains sends the row to the segment line even when it is harmless.
 - Geography in the line is caught only for names on the campaign's `other_geographies`
   watch list.
-- No live LLM transport and no eval set yet; the instruction screen is a narrow regex (a
+- No live LLM transport; the instruction screen is a narrow regex (a
   phrasing it does not know still reaches the model, JSON-encoded, with the policy stated).
 - One call per row, no repair retry: an unusable answer goes to review.
