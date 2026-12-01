@@ -5,8 +5,9 @@ signal nobody gave the model, a two-year-old funding round, the company's HQ cou
 instead of the campaign's, or a link a scraped page told the model to add, goes out to
 hundreds of people before anyone reads it.
 
-Status: 0.0.5 (2026-12-01) — library, eval CLI and FastAPI service, offline tests with
-scripted fake LLM clients; no live LLM call, no n8n workflow yet.
+Status: **v0.1.0** (2026-12-01) — library, eval CLI, FastAPI service and an n8n workflow,
+offline tests with scripted fake LLM clients; no live LLM call, workflow never imported into
+a live n8n.
 
 ## What exists
 
@@ -127,6 +128,39 @@ a research step that keeps feeding homepages or stale dates is visible per row. 
 recency for replays; by default it is the service clock's UTC date. The route is a plain
 `def` (runs in FastAPI's thread pool); keep the model client's timeout under the caller's.
 
+## n8n workflow
+
+[`n8n/first-line-batch.json`](n8n/first-line-batch.json) — called by the research /
+enrichment workflow with one item per row:
+
+```
+rows -> Config -> POST /v1/first-line (no retry, neverError + fullResponse, 60 s, 5 rows / s)
+     -> Decision (status + body + row_id) -> Batch gate -> Switch
+        line / segment ------------> Sequencer: write first line   (sub-workflow, 06)
+        review / http_422 ---------> Review queue: log row
+        anything else (fallback) --> Alert -> Stop batch
+     service unreachable ----------> Alert -> Stop batch
+```
+
+The **batch gate** is a Code node that runs once over every row's answer before anything is
+written: a 401, a 500 `contract`, a 503 `no_model` or an outcome the workflow does not know
+is a configuration fault that hits every row, so it throws and the whole batch stops (point
+Workflow Settings → Error Workflow at 09's `error-alert`) instead of writing the rows that
+happened to pass. No n8n retry on the model call: every answer the service gives is final
+for that row, and a retry would pay for a second generation. Node parameters (batching,
+`neverError`, `fullResponse`, `timeout`, Execute Workflow Trigger `inputSource:
+passthrough`, Stop and Error) were read from the n8n master source on GitHub (2026-12-01;
+docs.n8n.io was not reachable).
+
+[`examples/demo-batch.json`](examples/demo-batch.json): seven fictional `.example` rows with
+the answers a fake client replays and the branch each must take — a line that ships, a
+homepage-only row and a stale round (segment, no call), an invented count (segment, no
+reviewer call), the HQ country in the line (review), a row with an unknown fact kind (422 →
+review) and an injected instruction in scraped text (dropped, segment, no call).
+`tests/test_n8n.py` replays the batch through the API and the workflow's gate (its JavaScript
+run under Node.js, plus a Python mirror) and Switch, and checks that a service without model clients or with a broken contract stops the batch
+before any write.
+
 ## Run it
 
 ```bash
@@ -136,6 +170,9 @@ python -m pytest -q
 
 ## Limits
 
+- The workflow was checked structurally and by replay in Python; it has never been
+  imported into a live n8n. The batch gate's JavaScript runs under Node.js in the tests with
+  a minimal `$input` stand-in, not inside n8n's Code-node sandbox.
 - The guard checks citations structurally; whether the line *says* what the cited fact says
   rests on the number check plus a reviewer model, whose verdict is only as good as that
   model (the eval set replays scripted verdicts; no real model has been scored). A year or number in the line that no cited fact

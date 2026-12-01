@@ -1,0 +1,428 @@
+{
+  "name": "05 first lines: generate, check, route",
+  "nodes": [
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000001",
+      "name": "When called with rows",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Called by the research / enrichment workflow with one item per row: {row_id, company, campaign, facts, today?}. facts come from 03 signals and 04 enrichment, each with source_url and a date.",
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-url",
+              "name": "personalize_url",
+              "value": "http://ai-personalization:8005",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000003",
+      "name": "First line (generate + check)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": false,
+      "onError": "continueErrorOutput",
+      "notes": "No n8n retry: a row is up to two billable model calls and every answer the service can give is final for that row. neverError + fullResponse so the status code reaches the gate. Timeout above the service's model timeouts; 5 rows per second keeps the model provider's rate limit in view.",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.personalize_url }}/v1/first-line",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ row_id: $json.row_id, company: $json.company, campaign: $json.campaign, facts: $json.facts, today: $json.today }) }}",
+        "options": {
+          "timeout": 60000,
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000004",
+      "name": "Decision",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        660,
+        0
+      ],
+      "notes": "row_id from the input row as well, so a 422 (no row_id in its body) still names its row.",
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify(Object.assign({ http_status: $json.statusCode, row_id: $('Config').item.json.row_id }, $json.body)) }}",
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000005",
+      "name": "Batch gate (stop on config fault)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "notes": "Set Workflow Settings -> Error Workflow to 09's error-alert so the thrown error reaches the ops channel.",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Runs once over every row's answer, before anything is written anywhere.\n// Per-row answers: 200 with a known outcome, or 422 (that row goes to review).\n// Anything else (401, 500 contract, 503 no_model, an outcome this workflow does not know)\n// is a configuration fault that hits every row: stop the whole batch (the Error Workflow\n// alerts) instead of writing the rows that happened to pass.\nconst OUTCOMES = ['line', 'segment', 'review'];\nconst PER_ROW = (j) => (j.http_status === 200 && OUTCOMES.includes(j.outcome)) || j.http_status === 422;\nconst fatal = $input.all().filter((i) => !PER_ROW(i.json));\nif (fatal.length > 0) {\n  const reasons = [...new Set(fatal.map((i) => i.json.reason || i.json.outcome || `http_${i.json.http_status}`))];\n  throw new Error(`first-line batch stopped before any write: ${fatal.length} row(s) hit ${reasons.join(', ')}`);\n}\nreturn $input.all();"
+      }
+    },
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000006",
+      "name": "Route by outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1100,
+        0
+      ],
+      "notes": "Key = outcome on 200, else http_<status>. fallbackOutput 'extra': an outcome or status added later lands on the alert path instead of vanishing.",
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "send: line",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "route--line",
+                    "leftValue": "={{ $json.http_status === 200 ? $json.outcome : 'http_' + $json.http_status }}",
+                    "rightValue": "line",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "send: segment",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "route--segment",
+                    "leftValue": "={{ $json.http_status === 200 ? $json.outcome : 'http_' + $json.http_status }}",
+                    "rightValue": "segment",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "review: review",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "route--review",
+                    "leftValue": "={{ $json.http_status === 200 ? $json.outcome : 'http_' + $json.http_status }}",
+                    "rightValue": "review",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "review: http_422",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "route--http_422",
+                    "leftValue": "={{ $json.http_status === 200 ? $json.outcome : 'http_' + $json.http_status }}",
+                    "rightValue": "http_422",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      }
+    },
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000007",
+      "name": "Sequencer: write first line",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1340,
+        -120
+      ],
+      "notes": "Writes first_line as the lead's custom variable (06 sequencer sync) with outcome, cited_fact_ids and dropped_facts kept on the row for audit.",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_sequencer_write_workflow_id"
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000008",
+      "name": "Review queue: log row",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1340,
+        60
+      ],
+      "notes": "Nothing is sent for these rows until a person looks: unusable model answer, QA failure, or a row that did not fit the request (422).",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_review_queue_workflow_id"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000009",
+      "name": "Alert (ops channel)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        240
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "REPLACE_ops_alert_webhook_url",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: `first-line batch: ${$json.outcome || $json.error?.message || 'unknown outcome'} (row ${$json.row_id || '?'}, http ${$json.http_status || '-'})` }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "e7b3d5a2-0005-4f1c-8a30-000000000010",
+      "name": "Stop batch",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        240
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "first-line batch stopped: service unreachable or an unknown outcome (see the alert)"
+      }
+    }
+  ],
+  "connections": {
+    "When called with rows": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "First line (generate + check)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First line (generate + check)": {
+      "main": [
+        [
+          {
+            "node": "Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert (ops channel)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision": {
+      "main": [
+        [
+          {
+            "node": "Batch gate (stop on config fault)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Batch gate (stop on config fault)": {
+      "main": [
+        [
+          {
+            "node": "Route by outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by outcome": {
+      "main": [
+        [
+          {
+            "node": "Sequencer: write first line",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sequencer: write first line",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Review queue: log row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Review queue: log row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert (ops channel)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert (ops channel)": {
+      "main": [
+        [
+          {
+            "node": "Stop batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
