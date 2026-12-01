@@ -5,8 +5,8 @@ signal nobody gave the model, a two-year-old funding round, the company's HQ cou
 instead of the campaign's, or a link a scraped page told the model to add, goes out to
 hundreds of people before anyone reads it.
 
-Status: 0.0.4 (2026-11-30) — library + eval CLI, offline tests with scripted fake LLM
-clients; no live LLM call, no API or n8n workflow yet.
+Status: 0.0.5 (2026-12-01) — library, eval CLI and FastAPI service, offline tests with
+scripted fake LLM clients; no live LLM call, no n8n workflow yet.
 
 ## What exists
 
@@ -104,10 +104,33 @@ wasted call, ≤ 10 % of rows wrongly sent to a person. The offline run measures
 and fallbacks around the models, not a model: `run_eval(cases, clients_for=...)` with live
 clients measures one on the same cases. The gate runs inside `pytest`.
 
+## API
+
+`create_app(FirstLineService(generator, reviewer), api_token=...)` — the caller wires the
+model clients; the service never picks a model on its own.
+
+`POST /v1/first-line` (bearer token): `{row_id, company, campaign, facts, today?}` →
+`{row_id, campaign_id, today, outcome, first_line, cited_fact_ids, reasons, dropped_facts,
+usage: {llm_calls, input_tokens, output_tokens}}`.
+
+| status | when | what n8n does |
+|---|---|---|
+| 200 | `line` / `segment` / `review` decision | Switch on `outcome` |
+| 422 | the row does not fit the request model (empty company, unknown fact kind, > 50 facts) | row to review; a retry cannot fix it |
+| 500 `contract` | prompt ↔ schema ↔ input contract broken (`problems` listed) | stop the batch: it would hit every row |
+| 503 `no_model` | the row has usable facts but no client is configured | stop; never a silent segment line |
+| 401 | missing / wrong bearer token | stop |
+
+A row with no usable facts gets its segment line with no model call even when no client is
+configured. `dropped_facts` reports every fact the gate kept from the model, with reasons, so
+a research step that keeps feeding homepages or stale dates is visible per row. `today` pins
+recency for replays; by default it is the service clock's UTC date. The route is a plain
+`def` (runs in FastAPI's thread pool); keep the model client's timeout under the caller's.
+
 ## Run it
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev]"   # dev includes fastapi / httpx for the API tests
 python -m pytest -q
 ```
 
