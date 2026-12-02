@@ -1,0 +1,22 @@
+{"source": "smartlead", "event_id": "s46-0", "lead_key": "ana@northwind-freight.example", "kind": "sent", "at": "2026-11-10T08:10:00Z", "campaign": "nl-logistics-q4"}
+{"source": "smartlead", "event_id": "s46-1", "lead_key": "bo@canal-cargo.example", "kind": "sent", "at": "2026-11-10T08:11:00Z", "campaign": "nl-logistics-q4"}
+{"source": "smartlead", "event_id": "s46-2", "lead_key": "cy@dune-logistics.example", "kind": "sent", "at": "2026-11-10T08:12:00Z", "campaign": "nl-logistics-q4"}
+{"source": "smartlead", "event_id": "s46-3", "lead_key": "di@polder-shipping.example", "kind": "sent", "at": "2026-11-10T08:13:00Z", "campaign": "nl-logistics-q4"}
+{"source": "smartlead", "event_id": "s46-4", "lead_key": "ed@harbor-labs.example", "kind": "sent", "at": "2026-11-10T08:14:00Z", "campaign": "nl-logistics-q4"}
+{"source": "smartlead", "event_id": "b46-4", "lead_key": "ed@harbor-labs.example", "kind": "bounce", "at": "2026-11-10T08:20:00Z", "campaign": "nl-logistics-q4", "bounce_type": "hard"}
+{"source": "smartlead", "event_id": "r46-0", "lead_key": "ana@northwind-freight.example", "kind": "reply", "at": "2026-11-12T09:00:00Z", "campaign": "nl-logistics-q4", "reply_kind": "human"}
+{"source": "smartlead-pull", "event_id": "pull-ana-1", "lead_key": "ana@northwind-freight.example", "kind": "reply", "at": "2026-11-12T09:00:30Z", "campaign": "nl-logistics-q4", "reply_kind": "human"}
+{"source": "smartlead", "event_id": "r46-0", "lead_key": "ana@northwind-freight.example", "kind": "reply", "at": "2026-11-12T09:00:00Z", "campaign": "nl-logistics-q4", "reply_kind": "human"}
+{"source": "smartlead", "event_id": "p46-0", "lead_key": "ana@northwind-freight.example", "kind": "positive", "at": "2026-11-12T09:30:00Z", "campaign": "nl-logistics-q4"}
+{"source": "hubspot", "event_id": "mtg-101", "lead_key": "ana@northwind-freight.example", "kind": "meeting", "at": "2026-11-13T14:00:00Z", "meeting_source": "crm", "meeting_outcome": "completed"}
+{"source": "smartlead", "event_id": "r46-1", "lead_key": "bo@canal-cargo.example", "kind": "reply", "at": "2026-11-10T08:12:00Z", "campaign": "nl-logistics-q4", "reply_kind": "auto"}
+{"source": "smartlead", "event_id": "r46-2", "lead_key": "cy@dune-logistics.example", "kind": "reply", "at": "2026-11-24T10:00:00Z", "campaign": "nl-logistics-q4", "reply_kind": "human"}
+{"source": "hubspot", "event_id": "deal-55", "lead_key": "ana@northwind-freight.example", "kind": "deal", "at": "2026-11-27T16:00:00Z", "deal_stage": "won"}
+{"source": "instantly", "event_id": "s48-0", "lead_key": "fa@gouda-freight.example", "kind": "sent", "at": "2026-11-24T08:10:00Z", "campaign": "nl-logistics-q4-b"}
+{"source": "instantly", "event_id": "s48-1", "lead_key": "gi@delta-forwarding.example", "kind": "sent", "at": "2026-11-24T08:11:00Z", "campaign": "nl-logistics-q4-b"}
+{"source": "instantly", "event_id": "s48-2", "lead_key": "ha@rhine-transport.example", "kind": "sent", "at": "2026-11-24T08:12:00Z", "campaign": "nl-logistics-q4-b"}
+{"source": "instantly", "event_id": "s48-3", "lead_key": "io@eem-logistics.example", "kind": "sent", "at": "2026-11-24T08:13:00Z", "campaign": "nl-logistics-q4-b"}
+{"source": "instantly", "event_id": "r48-0", "lead_key": "fa@gouda-freight.example", "kind": "reply", "at": "2026-11-25T09:00:00Z", "campaign": "nl-logistics-q4-b", "reply_kind": "human"}
+{"source": "instantly", "event_id": "lbl-48-0", "lead_key": "fa@gouda-freight.example", "kind": "meeting", "at": "2026-11-25T09:10:00Z", "campaign": "nl-logistics-q4-b", "meeting_source": "label", "meeting_outcome": "scheduled"}
+{"source": "hubspot", "event_id": "mtg-102", "lead_key": "gi@delta-forwarding.example", "kind": "meeting", "at": "2026-11-26T14:00:00Z", "meeting_source": "crm", "meeting_outcome": "canceled"}
+{"source": "hubspot", "event_id": "mtg-090", "lead_key": "jo@old-contact.example", "kind": "meeting", "at": "2026-11-20T14:00:00Z", "meeting_source": "crm", "meeting_outcome": "scheduled"}

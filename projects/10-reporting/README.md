@@ -6,7 +6,7 @@ arrives by webhook and by stats pull and is counted twice; Instantly's "meetings
 the number of leads someone tagged `meeting_booked`, not calendar events; and a meeting in
 the CRM is credited to whichever campaign the person who builds the sheet remembers.
 
-Status: **0.0.1** (in progress, 2026-12-02) — library with offline tests only.
+Status: **0.0.2** (in progress, 2026-12-02) — library + CLI with offline tests only.
 
 ## What exists
 
@@ -16,6 +16,7 @@ raw events (sequencer webhooks, stats pulls, CRM meetings / deals)
    --EventLog-----> dedupe by (source, event_id): redelivery = duplicate,
                     same id + different payload = conflict (first kept, reported)
    --build_lead_table--> one LeadRow per (lead, campaign)
+   --funnel(as_of, by, tz, grain)--> one FunnelRow per first-send cohort x group
 ```
 
 - **Vocabulary.** `sent`, `bounce` (`hard` / `soft` / `unknown`), `reply` (`human` / `auto`
@@ -39,6 +40,31 @@ raw events (sequencer webhooks, stats pulls, CRM meetings / deals)
   event for a campaign with no send, a human reply from a hard-bounced lead.
 - Missing segment / signal is `Unknown`, never dropped.
 
+### Send-cohort funnel (`funnel`)
+
+- A lead belongs to the ISO week (or month) of its **first send**, in one IANA timezone
+  (`tz`); a reply, meeting or deal that arrives weeks later is credited to that cohort.
+- Every rate is a `Rate(numerator, denominator, numerator_label, denominator_label)`:
+  `hard_bounce_rate` (/ sent), `reply_rate`, `positive_rate`, `crm_meeting_rate`,
+  `label_meeting_rate` (/ delivered = sent − hard bounces, numerators counted among delivered
+  leads only), `held_rate` and `win_rate` (/ leads with a CRM meeting). A zero denominator
+  gives `None`, never 0. There is no "total meetings": CRM and label meetings stay apart.
+- `as_of` makes a report reproducible: later facts are ignored. Cohorts whose end +
+  `maturity_days` (default 14) is after `as_of` are `mature: false` — still rising.
+- Group by any of `segment`, `signal`, `campaign`.
+
+CLI on the synthetic demo (21 events, a redelivered webhook, the same reply from a webhook
+and a stats pull, a late reply, a CRM meeting before any send):
+
+```bash
+python -m reporting examples/demo-events.jsonl --attributes examples/demo-leads.json \
+    --as-of 2026-12-02T00:00:00+00:00 --by segment --tz Europe/Amsterdam
+```
+
+Output is JSON with the funnel rows plus an `ingest` block (duplicates, conflicts,
+rejected events with reasons, unattributed CRM events); exit code 1 when any event was
+rejected or conflicted.
+
 ## Run it
 
 ```bash
@@ -55,3 +81,4 @@ python -m pytest -q
   (developers.hubspot.com unreachable, 2026-12-02); the no-show spelling `NO_SHOW` is an
   assumption, so any other spelling falls to `unknown` until mapped.
 - Attribution is last-touch by first send; no multi-touch model.
+- Maturity window is a fixed number of days, not learned from how late replies really arrive.

@@ -1,0 +1,26 @@
+{
+  "ana@northwind-freight.example": {
+    "segment": "logistics-50-199",
+    "signal": "hiring"
+  },
+  "bo@canal-cargo.example": {
+    "segment": "logistics-50-199",
+    "signal": "hiring"
+  },
+  "cy@dune-logistics.example": {
+    "segment": "logistics-50-199",
+    "signal": "hiring"
+  },
+  "di@polder-shipping.example": {
+    "segment": "logistics-200+",
+    "signal": "funding"
+  },
+  "fa@gouda-freight.example": {
+    "segment": "logistics-50-199",
+    "signal": "new-office"
+  },
+  "gi@delta-forwarding.example": {
+    "segment": "logistics-50-199",
+    "signal": "new-office"
+  }
+}
