@@ -6,7 +6,7 @@ arrives by webhook and by stats pull and is counted twice; Instantly's "meetings
 the number of leads someone tagged `meeting_booked`, not calendar events; and a meeting in
 the CRM is credited to whichever campaign the person who builds the sheet remembers.
 
-Status: **0.0.2** (in progress, 2026-12-02) — library + CLI with offline tests only.
+Status: **0.0.3** (in progress, 2026-12-02) — library + CLI with offline tests only.
 
 ## What exists
 
@@ -17,6 +17,8 @@ raw events (sequencer webhooks, stats pulls, CRM meetings / deals)
                     same id + different payload = conflict (first kept, reported)
    --build_lead_table--> one LeadRow per (lead, campaign)
    --funnel(as_of, by, tz, grain)--> one FunnelRow per first-send cohort x group
+events + VendorAggregate --reconcile--> one line per metric: match / within_tolerance /
+                                        mismatch / not_comparable, + CRM meetings as info
 ```
 
 - **Vocabulary.** `sent`, `bounce` (`hard` / `soft` / `unknown`), `reply` (`human` / `auto`
@@ -53,6 +55,24 @@ raw events (sequencer webhooks, stats pulls, CRM meetings / deals)
   `maturity_days` (default 14) is after `as_of` are `mature: false` — still rising.
 - Group by any of `segment`, `signal`, `campaign`.
 
+### Reconciliation with vendor aggregates (`reconcile`)
+
+The vendor's dashboard checks the event pipeline; it is not the report. A
+`VendorAggregate(vendor, campaign, attribution, start, end, tz, pulled_at, metrics,
+reply_counting)` is recounted from the raw events **under the vendor's own attribution**:
+
+- `event_date` — each fact on its own local date (Smartlead's default analytics routes,
+  all of Instantly's analytics). The basis line says these are workload numbers, not rates.
+- `sent_time` — leads first mailed in the window, every later fact up to `pulled_at`
+  credited to them (Smartlead's `…-by-sent-time` routes). An Instantly aggregate claiming
+  `sent_time` is refused: Instantly has no such variant.
+- Window dates are local to `tz` (pass the same zone the vendor got); facts after
+  `pulled_at` are not counted.
+- `reply_counting` `unique_leads` / `messages` / `unknown`; unknown (Smartlead's
+  `reply_count` does not say) gives `not_comparable` with both lab readings in the note.
+- `tolerance` defaults to 0 — every difference is visible unless the caller allows one.
+- CRM meetings are reported beside the vendor's label meetings as `info`, never matched.
+
 CLI on the synthetic demo (21 events, a redelivered webhook, the same reply from a webhook
 and a stats pull, a late reply, a CRM meeting before any send):
 
@@ -80,5 +100,8 @@ python -m pytest -q
 - HubSpot's standard outcome values come from a search summary of the meetings API guide
   (developers.hubspot.com unreachable, 2026-12-02); the no-show spelling `NO_SHOW` is an
   assumption, so any other spelling falls to `unknown` until mapped.
+- No adapter yet turns a Smartlead / Instantly analytics response into a `VendorAggregate`;
+  field names (`reply_count` vs `reply_count_unique` / `unique_replies`) disagree between
+  sources (R7), so the mapping waits for a confirmed response shape.
 - Attribution is last-touch by first send; no multi-touch model.
 - Maturity window is a fixed number of days, not learned from how late replies really arrive.
