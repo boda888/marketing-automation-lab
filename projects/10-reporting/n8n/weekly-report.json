@@ -1,0 +1,428 @@
+{
+  "name": "10 weekly outbound report: funnel, reconcile, cost, A/B",
+  "nodes": [
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000001",
+      "name": "Every Monday 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "notes": "Fires in the workflow's timezone (Settings -> Timezone, set below to the report tz), not the server's."
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "as-reporting_url",
+              "name": "reporting_url",
+              "value": "http://reporting:8010",
+              "type": "string"
+            },
+            {
+              "id": "as-report_url",
+              "name": "report_url",
+              "value": "https://reports.ops.example/hooks/weekly-outbound",
+              "type": "string"
+            },
+            {
+              "id": "as-alert_url",
+              "name": "alert_url",
+              "value": "https://alerts.ops.example/hooks/n8n",
+              "type": "string"
+            },
+            {
+              "id": "as-tz",
+              "name": "tz",
+              "value": "Europe/Amsterdam",
+              "type": "string"
+            },
+            {
+              "id": "as-group_by",
+              "name": "group_by",
+              "value": "segment,signal",
+              "type": "string"
+            },
+            {
+              "id": "as-maturity_days",
+              "name": "maturity_days",
+              "value": 14,
+              "type": "number"
+            },
+            {
+              "id": "as-lookback_days",
+              "name": "lookback_days",
+              "value": 120,
+              "type": "number"
+            },
+            {
+              "id": "as-as_of",
+              "name": "as_of",
+              "value": "={{ $now.setZone('Europe/Amsterdam').startOf('day').toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "as-spend_start",
+              "name": "spend_start",
+              "value": "={{ $now.setZone('Europe/Amsterdam').minus({ months: 1 }).startOf('month').toISODate() }}",
+              "type": "string"
+            },
+            {
+              "id": "as-spend_end",
+              "name": "spend_end",
+              "value": "={{ $now.setZone('Europe/Amsterdam').minus({ months: 1 }).endOf('month').toISODate() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "notes": "as_of = local midnight today, so the report is reproducible: rerunning Monday's report later gives the same numbers. Cost window = last full calendar month."
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000003",
+      "name": "Load raw events",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT payload FROM outbound_events WHERE received_at >= now() - make_interval(days => $1::int) ORDER BY received_at",
+        "options": {
+          "queryReplacement": "={{ $('Config').first().json.lookback_days }}"
+        }
+      },
+      "executeOnce": true,
+      "notes": "One row per raw event as received (webhook or stats pull), already in the lab vocabulary. The lookback must cover the oldest cohort reported plus its maturity. Query parameter, not string concatenation."
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000004",
+      "name": "Load spend lines",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT source, item, amount::text AS amount, currency, start_date::text AS start, end_date::text AS \"end\", campaign FROM spend_lines WHERE end_date >= $1::date AND start_date <= $2::date",
+        "options": {
+          "queryReplacement": "={{ $('Config').first().json.spend_start }},{{ $('Config').first().json.spend_end }}"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "notes": "Every line that touches the window, also ones that straddle it: the service refuses those and the report alerts, instead of the query hiding them. amount as text keeps the decimal exact."
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000005",
+      "name": "Build report request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Runs once over all loaded rows and builds the single POST /v1/report body.\n// Events come from the raw-event store (one JSON payload per row, as received);\n// spend lines from the spend table. \"Load spend lines\" always outputs one item, so an\n// empty table gives one empty item: keep only rows that have a source.\nconst cfg = $('Config').first().json;\nconst events = $('Load raw events').all().map((i) => i.json.payload);\nconst lines = $('Load spend lines').all().map((i) => i.json).filter((j) => j && j.source);\nconst body = {\n  as_of: cfg.as_of,\n  tz: cfg.tz,\n  by: String(cfg.group_by).split(',').filter((s) => s),\n  maturity_days: cfg.maturity_days,\n  events,\n  spend: { start: cfg.spend_start, end: cfg.spend_end, lines },\n};\nreturn [{ json: body }];"
+      }
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000006",
+      "name": "Build report (POST /v1/report)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.reporting_url }}/v1/report",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "notes": "neverError + fullResponse: a 422 (bad parameter) reaches the next node with its detail. No retry: the same body gives the same answer."
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000007",
+      "name": "Report computed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "status-200",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000008",
+      "name": "Report clean?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ok-true",
+              "leftValue": "={{ $json.body.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000009",
+      "name": "Post weekly report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.report_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.body.text, as_of: $json.body.funnel.as_of }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000010",
+      "name": "Alert: report needs review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.alert_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'Weekly outbound report has alerts; numbers not posted until reviewed.\\n' + $json.body.text, alerts: $json.body.alerts }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "notes": "ok=false: rejected or conflicting events, a vendor mismatch or a cost that could not be computed. The report is not posted as if it were clean."
+    },
+    {
+      "id": "f1a2b3c4-0010-4d5e-8f60-000000000011",
+      "name": "Stop: report request refused",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        360
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'reporting refused the request: HTTP ' + $json.statusCode + ' ' + JSON.stringify($json.body) }}"
+      },
+      "notes": "401 / 422 / 5xx: a configuration fault. The Error Workflow (09 error-alert) alerts."
+    }
+  ],
+  "connections": {
+    "Every Monday 07:00": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Load raw events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load raw events": {
+      "main": [
+        [
+          {
+            "node": "Load spend lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load spend lines": {
+      "main": [
+        [
+          {
+            "node": "Build report request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report request": {
+      "main": [
+        [
+          {
+            "node": "Build report (POST /v1/report)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report (POST /v1/report)": {
+      "main": [
+        [
+          {
+            "node": "Report computed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report computed?": {
+      "main": [
+        [
+          {
+            "node": "Report clean?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: report request refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report clean?": {
+      "main": [
+        [
+          {
+            "node": "Post weekly report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert: report needs review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Amsterdam",
+    "errorWorkflow": "REPLACE_error_alert_workflow_id",
+    "saveDataErrorExecution": "all"
+  },
+  "pinData": {}
+}

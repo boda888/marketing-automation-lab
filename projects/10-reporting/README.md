@@ -6,7 +6,8 @@ arrives by webhook and by stats pull and is counted twice; Instantly's "meetings
 the number of leads someone tagged `meeting_booked`, not calendar events; and a meeting in
 the CRM is credited to whichever campaign the person who builds the sheet remembers.
 
-Status: **0.0.4** (in progress, 2026-12-03) — library + CLI with offline tests only.
+Status: **v0.1.0** (2026-12-03) — library, CLI, FastAPI service and a weekly n8n workflow;
+offline tests only (no live n8n, Postgres or vendor API).
 
 ## What exists
 
@@ -129,6 +130,32 @@ Output is JSON with the funnel rows plus an `ingest` block (duplicates, conflict
 rejected events with reasons, unattributed CRM events); exit code 1 when any event was
 rejected or conflicted.
 
+### Service and weekly workflow (`/v1/report`, `n8n/weekly-report.json`)
+
+`POST /v1/report` (bearer token; `app_from_env`, e.g. `uvicorn --factory reporting.api:app_from_env` — uvicorn
+is not a dependency — refuses to
+start without `REPORTING_API_TOKEN`, because the body holds every lead's e-mail) takes
+`{as_of, events, attributes?, tz, grain, by, maturity_days, aggregates?, tolerance, spend?,
+ab_tests?}` and returns `{ok, alerts, text, funnel, reconciliations, cost, ab_tests, ingest}`.
+
+- **200** whenever a report was computed. `ok: false` while any alert stands: events
+  rejected by validation or redelivered with another payload, a vendor `mismatch`, a cost
+  that could not be computed. A malformed webhook is an alert, never a 422 that would hide
+  the week's report.
+- **422** for a parameter fault (unknown timezone, naive `as_of`, unknown group field, a
+  malformed aggregate or A/B spec); **401** for a missing / wrong token.
+
+`n8n/weekly-report.json`: Monday 07:00 in the workflow's timezone (Settings → Timezone, set
+to the report `tz`; the Schedule Trigger uses it, not the server's) → Config (`as_of` =
+local midnight today, cost window = last full month) → Postgres `outbound_events` and
+`spend_lines`, each **Execute Once** with query parameters (`$1`, `$2`) → a Code node builds
+one request → HTTP Request (`fullResponse` + `neverError`, no retry) → IF HTTP 200 → IF
+`ok`: post the text to the report hook, or send it to the alert hook as "needs review"; a
+non-200 is a Stop and Error for the Error Workflow (09 `error-alert`). The spend query
+returns lines that *straddle* the month too, so the service refuses them and the report
+alerts instead of the query hiding them. The Code node's JavaScript is run under Node.js in
+the tests against the demo events.
+
 ## Run it
 
 ```bash
@@ -138,6 +165,10 @@ python -m pytest -q
 
 ## Limits
 
+- The n8n workflow is structure-tested and its Code node run under Node.js; it was never
+  imported into a live n8n, and the `outbound_events` / `spend_lines` tables are a
+  suggested schema, not shipped migrations. Node parameters follow the n8n source on GitHub
+  (Schedule Trigger 1.2, Postgres 2.5 `executeQuery` + `queryReplacement`).
 - Offline only: no vendor adapter calls Smartlead, Instantly or HubSpot yet; event shapes
   follow the R7 research note (vendor CLIs / n8n nodes read from npm; vendor doc sites were
   unreachable from the run environment).

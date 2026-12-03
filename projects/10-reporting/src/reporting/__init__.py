@@ -1,5 +1,7 @@
 """Outbound funnel reporting that reconciles (project 10)."""
 
+__version__ = "0.1.0"
+
 from .abtest import ABTest, Arm, Comparison, ab_test, two_proportion_z
 from .cost import CostPerMeeting, SpendError, SpendLine, cost_per_meeting, parse_spend_line
 from .events import (
