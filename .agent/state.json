@@ -202,7 +202,8 @@
     "2026-11-29 05 ai-personalization 0.0.1: project started — FIRST_LINE_SCHEMA written for grammar-constrained output (all keys required, additionalProperties false, no min/maxLength), parse_output (only end_turn / stop_sequence parsed; refusal / max_tokens / not JSON / missing or extra keys / no_hook_found with content -> ParseError; status enum case-folded), citation_guard, qa_check with explicit campaign geography, decide() -> line / segment / review (QA failure -> review, not silent fallback); README; 47 offline tests, no live LLM.",
     "2026-11-30 05 ai-personalization 0.0.2-0.0.4: generator stage (fact gate before the call — no_evidence_url / undated / future / stale / duplicate_id / empty_text / instruction_like_text — no usable facts -> segment line with no LLM call, JSON-encoded facts without source URLs, prompt <-> schema <-> input contract check raising ContractError, FakeLLMClient + Anthropic request / response helpers); reviewer stage (numbers checked in code against cited facts, schema-validated reviewer verdict, unsupported -> segment, unusable -> review) and personalise() with summed usage; 20-case eval set + deterministic scorer and EvalGate (nothing bad / forbidden shipped, no wasted call) with CLI; 107 offline tests, no live LLM.",
     "2026-12-01 05 ai-personalization 0.0.5-0.1.0 (v0.1): FastAPI POST /v1/first-line (one row -> line / segment / review + dropped_facts + usage; 422 malformed row, 500 contract with problems, 503 no_model when a row with usable facts meets a service without clients — never a silent segment line; no-usable-fact rows answered without any client) and n8n first-line-batch.json (no retry on the billable call, neverError + fullResponse, 60 s, 5 rows/s; batch gate stops the whole batch before any write on 401 / 500 / 503 / unknown outcome; Switch line / segment -> sequencer sub-workflow, review / 422 -> review queue, fallback -> alert + stop) with examples/demo-batch.json (7 .example rows) replayed offline; gate JavaScript executed under Node.js; 131 offline tests, no live LLM, never imported into a live n8n.",
-    "2026-12-02 10 reporting 0.0.1-0.0.3: raw event vocabulary + EventLog dedupe/conflicts, per-(lead, campaign) table with last-prior-send attribution for CRM meetings / deals, send-cohort funnel with named denominators (delivered = sent - hard bounces, CRM and label meetings separate, None on zero denominator, as_of + maturity), JSON CLI + .example demo, reconcile() against Smartlead / Instantly-style aggregates under the vendor's attribution; 60 offline tests, no vendor API called."
+    "2026-12-02 10 reporting 0.0.1-0.0.3: raw event vocabulary + EventLog dedupe/conflicts, per-(lead, campaign) table with last-prior-send attribution for CRM meetings / deals, send-cohort funnel with named denominators (delivered = sent - hard bounces, CRM and label meetings separate, None on zero denominator, as_of + maturity), JSON CLI + .example demo, reconcile() against Smartlead / Instantly-style aggregates under the vendor's attribution; 60 offline tests, no vendor API called.",
+    "2026-12-03 research R6: Aircall — Power Dialer queue per user (numbers only), click-to-call via aircall-everywhere, tags / comments as dispositions, webhook token, AI Voice Agent outbound with required idempotency_key and async status (note 2026-12-03-R6-aircall-power-dialer-ai-voice-agent.md)"
   ],
   "next_steps": [
     "10 reporting (0.0.3, 2026-12-02): next — cost per meeting only when every spend line has a period and a source (named denominator: CRM meetings, label meetings never); A/B test significance on send cohorts (two-proportion test on reply / meeting rate over delivered, min sample + mature cohorts only); vendor mappers into events / VendorAggregate (Smartlead leads-statistics pull + by-sent-time day-wise stats, Instantly analytics overview, HubSpot meetings with outcome options read per portal) once response shapes are confirmed; FastAPI /v1/funnel + /v1/reconcile and an n8n weekly report workflow -> v0.1.",
@@ -213,7 +214,7 @@
     "07 follow-ups (v0.1 shipped 2026-11-17): optional live Anthropic transport (stdlib urllib) behind an opt-in flag with a timeout under the sender's, scored with client_for= on the eval set (the gate already runs inside pytest via main(DATASET) == 0, so no separate CI step); persistent needs_body store (SQLite) so a restart does not lose waiting events; inbox-fetch sub-workflow per vendor for needs_body once reply-text field names are confirmed; sender lock / disconnect events (Unipile account.locked / account.status.disconnected, R5 2026-11-17) as alerts alongside Aimfox account_logged_out; grow the eval set with paraphrase groups; Instantly header-secret auth on intake (custom `headers` set on webhook create, constant-time compare, alongside the path token) plus event names Smartlead `FIRST_EMAIL_SENT` / `EMAIL_BOUNCE` / `EMAIL_BOUNCED` and Instantly `auto_reply_received` / `link_clicked`, Instantly `lead_email` / `reply_text` as seen in a third-party schema, Smartlead `leadCorrespondence.replyReceivedFrom` != `targetLeadEmail` -> referral hint (R4 2026-11-29); confirm reply-text and LinkedIn envelope field names and vendor retry / timeout behaviour from one real delivery per vendor.",
     "04 follow-ups: EmailCheck.from_millionverifier (ok / catch_all / unknown / disposable / invalid; result \"error\" or a non-empty error raises, never a verdict — R3 2026-11-15); LeadMagic / BounceBan / Icypeas mappers (LeadMagic `unknown` incl. catch-all = unverified; BounceBan score -1 / HTTP 408 = unknown, DeepVerify as provenance; Icypeas NONE / SCHEDULED / IN_PROGRESS = pending, never a verdict) and an async bulk-job adapter pattern (idempotency key from the input list, bounded polling, results paged and checked against the job total — R3 2026-11-27) and an optional catch-all score field (ZeroBounce 0–10, 0 = unscored) kept as provenance on the catch-all cohort; match against existing CRM records; persistent store for ClayEmail pending/results and ResultCache with a freshness window; FastAPI callback route for Clay (secret header check -> receive) plus an n8n push/callback example; consume 01's needs_enrichment / missing_fields; phone ladder found -> checked -> callable with Trestle / Twilio Lookup mappers (activity 50 / is_valid null = unknown; R3 note 2026-11-04); live DNS adapter for EmailPrecheck (opt-in [live] extra).",
     "02/03 follow-ups: 02 capacity-planner readiness gate (warm-up days + optional vendor warm-up reading as provenance + seed placement result for the current copy; missing evidence -> held; pre-warmed still ramps; warm-up days from Instantly account timestamp_warmup_start, placement evidence as inbox / spam % over received plus missing = sent - received (no missing field) — R4 2026-11-29 — R4 2026-11-16); opt-in live-DNS smoke test; DMARCbis vs published RFC text; ATS board adapter (Greenhouse / Lever / Ashby): hiring events from a first-seen diff over (previous complete pull, this pull], vendor dates as provenance only, failed / partial pull -> Unknown (R2 2026-11-14); Form D funding adapter (amendments merged into the round, pooled funds dropped, dated by dateOfFirstSale); page-change signal source from scrape diffs (status >= 400 -> Unknown; changeTracking scrape item and Firecrawl /monitor page event, missing statusCode stays Unknown; dedupe search-monitor hits per event — R2 notes 2026-10-23, 2026-11-03); tier boost for independently confirmed signals; 02 bounce guard per mailbox on a rolling 14-day window with catch-all sends as their own cohort; tech-change adapter (BuiltWith add dated on or before FirstDetected, removal only when LastIndexed > LastDetected else Unknown; Wappalyzer month buckets at month precision) and leadership adapter (PDL recent_exec_hires.joined_date / job_start_date as event date, job_last_changed as observed-at provenance) — R2 2026-11-26.",
-    "14 (later): voice adapters for Retell / Vapi / ElevenLabs / Bland / Synthflow behind one interface — own idempotency key + lookup before redial for all but Retell, free-string outcomes (Bland completed / answered_by / error_message, Synthflow call_status) mapped with an unmapped fallback, cost None where absent, Bland X-Webhook-Signature with call id + event dedupe (no timestamp), unsigned Synthflow callbacks re-read by call id; one consent / DNC gate before any create-call (R6 2026-11-18).",
+    "14 (later): voice adapters for Retell / Vapi / ElevenLabs / Bland / Synthflow behind one interface — own idempotency key + lookup before redial for all but Retell, free-string outcomes (Bland completed / answered_by / error_message, Synthflow call_status) mapped with an unmapped fallback, cost None where absent, Bland X-Webhook-Signature with call id + event dedupe (no timestamp), unsigned Synthflow callbacks re-read by call id; one consent / DNC gate before any create-call (R6 2026-11-18); Aircall as a human-dialer target (rep's Power Dialer queue + own phone -> lead map, tags as dispositions via a configurable map, webhook token compare) and an async-create state for Aircall AI Voice Agent (required idempotency_key, 409 = queued, PENDING -> COMPLETED / FAILED, expiry) (R6 2026-12-03).",
     "13 (later): GTM MCP server design rules from R8 — server-side read-only mode, upsert writes with per-row created / updated / failed, HTTP transport refuses to start without auth; ship an n8n MCP Server Trigger example with Bearer auth; confirm non-read tools by form elicitation when the client declares it, otherwise return a plan id and require an approval recorded outside the MCP session (R8 2026-11-11)."
   ],
   "known_gaps": [
@@ -288,24 +289,11 @@
     "10: event shapes follow the R7 note (vendor CLIs / n8n nodes read from npm); developers.hubspot.com, developer.instantly.ai, api.smartlead.ai ENOTFOUND on 2026-12-02. HubSpot outcome NO_SHOW spelling from a search summary only (unmapped values fall to unknown). Maturity window is a fixed day count; attribution is last-touch by first send; no vendor adapter or live data yet."
   ],
   "last_run": {
-    "date": "2026-12-02",
-    "commits": 4,
-    "notes": "Evening run, budget 4: 10 reporting started — events + lead table, send-cohort funnel + CLI, vendor reconciliation, state. No live vendor API."
+    "date": "2026-12-03",
+    "commits": 1,
+    "notes": "Morning run, budget 1: research track R6 (Aircall dialer / AI voice agent / webhooks), state folded into the same commit. No code."
   },
   "run_log": [
-    {
-      "date": "2026-10-26",
-      "commits": 2,
-      "summary": "Research R5 (LinkedIn automation): HeyReach vs Aimfox vs Waalaxy over the API — sender per lead, dedupe flags (none in HeyReach, three booleans in Waalaxy), Aimfox weekly limits + warm-up ramp, no invite-withdraw call anywhere, webhook events (HeyReach first vs every reply, Aimfox account_logged_out); note + STACK rows + 3 insights + research ROADMAP + root ROADMAP 06/07 edits.",
-      "sources": [
-        "https://registry.npmjs.org/n8n-nodes-heyreach/-/n8n-nodes-heyreach-1.0.5.tgz",
-        "https://registry.npmjs.org/n8n-nodes-heyreach/latest",
-        "https://registry.npmjs.org/@waapi/n8n-nodes-waalaxy/-/n8n-nodes-waalaxy-1.2.2.tgz",
-        "https://registry.npmjs.org/n8n-nodes-aimfox/-/n8n-nodes-aimfox-1.0.21.tgz",
-        "https://registry.npmjs.org/-/v1/search?text=expandi"
-      ],
-      "research_note": "Two web searches (LinkedIn invite limits; HeyReach pricing) used as summaries only, labelled in the note. heyreach.io, aimfox.com, linkedin.com and joinvalley.co failed DNS (ENOTFOUND); packages downloaded and read, not executed."
-    },
     {
       "date": "2026-10-26",
       "commits": 2,
@@ -1024,6 +1012,21 @@
         "search summary: developers.hubspot.com/docs/api-reference/2026-03/crm/activities/meetings/guide.md, community.hubspot.com/t/custom-meeting-outcomes/72836 (hs_meeting_outcome SCHEDULED / COMPLETED / RESCHEDULED / NO_SHOW / CANCELED, custom values may read back null, read property options per portal) — not opened",
         "developers.hubspot.com, developer.instantly.ai, api.smartlead.ai: ENOTFOUND 2026-12-02, not used"
       ]
+    },
+    {
+      "date": "2026-12-03",
+      "commits": 1,
+      "summary": "Research R6 (budget 1): Aircall for 'call when engaged' — no official server SDK; per-user Power Dialer queue holds only phone numbers (own phone -> lead map needed), dispositions are account tags (call.tagged) and comments, webhook body carries a per-hook token that third-party connectors never check, recordings expire in 1-3 h; AI Voice Agent outbound: required idempotency_key (409 on reuse), context vars, expiration_seconds, 202 PENDING -> COMPLETED / FAILED, 5 concurrent per company, call_end_reason 4 values, no DNC / cost field. STACK row, 3 insights, research + root ROADMAP 14 edited. developer.aircall.io, ecfr.gov, docs.fcc.gov, Retell / ElevenLabs / Kixie hosts DNS-blocked.",
+      "sources": [
+        "https://registry.npmjs.org/aircall-everywhere (opened 2026-12-03: 2.0.6 README — dial_number, in_call error, workspace events)",
+        "https://pypi.org/pypi/aircall-api/json -> aircall_api-2.1.0 wheel (opened 2026-12-03: dialer_campaign, ai_voice_agent, webhook, user, call resources and models; client 429 handling)",
+        "https://registry.npmjs.org/@pipedream/aircall (opened 2026-12-03: 0.5.1 webhook sources, dedupe ids, no token check)",
+        "https://registry.npmjs.org/@agnocon/piece-aircall (opened 2026-12-03: 0.1.7 auth, call.ended trigger, tag / comment / search actions)",
+        "https://registry.npmjs.org/n8n-nodes-aircall-community (opened 2026-12-03: 0.1.2 read-only call operations)",
+        "https://registry.npmjs.org/@cognidesk/integration-contact-center-aircall (opened 2026-12-03: 0.0.6 no official server SDK, transfer endpoint)",
+        "https://registry.npmjs.org/-/v1/search?text=kixie (opened 2026-12-03: 0 results)",
+        "developer.aircall.io, www.ecfr.gov, docs.fcc.gov, www.retellai.com, docs.retellai.com, elevenlabs.io, www.kixie.com: ENOTFOUND 2026-12-03, not used"
+      ]
     }
   ],
   "research": {
@@ -1051,7 +1054,7 @@
       },
       "R6": {
         "name": "Calls & AI voice",
-        "last_researched": "2026-11-18"
+        "last_researched": "2026-12-03"
       },
       "R7": {
         "name": "CRM, pipeline & reporting",

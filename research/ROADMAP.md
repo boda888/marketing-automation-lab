@@ -78,7 +78,8 @@ can apply, a catalogue row, or a lab roadmap item.
 
 ## R6 · Calls & AI voice
 - [x] Dialers and call tasks: JustCall API, AI-agent calls, Sales Dialer, call events and webhook signing → [note](notes/2026-10-28-R6-voice-agents-dialer-api.md) (from the vendor n8n node)
-- [ ] Aircall / Kixie APIs (no API client package on npm 2026-10-28): click-to-call from CRM, call-state webhooks, disposition sync back to the sequence
+- [x] Aircall APIs: click-to-call from CRM, call-state webhooks, disposition sync back to the sequence → [note](notes/2026-12-03-R6-aircall-power-dialer-ai-voice-agent.md) (third-party clients + vendor browser SDK; developer.aircall.io blocked; Kixie: no package on npm 2026-12-03, not covered)
+- [ ] Aircall: numeric API rate limit, webhook retry policy / auto-disable after failed deliveries, whether `POST /users/{id}/dial` places the call or only pre-fills the rep's app, Power Dialer behaviour on a number already `called`; Kixie API when a source is reachable
 - [x] AI voice agents (Vapi, Retell): outbound call creation, idempotency and retries, DNC switches, end reasons, cost per call, CRM write-back events → [note](notes/2026-10-28-R6-voice-agents-dialer-api.md) (vendor SDKs; prices only as search summary; latency not covered)
 - [x] ElevenLabs Agents: outbound call creation (single + batch), idempotency, SDK retries, end reasons, cost fields, webhook signing → [note](notes/2026-11-08-R6-voice-webhooks-elevenlabs-calls.md) (vendor SDK 2.77.0; no DNC field found)
 - [x] Bland and Synthflow agents: call creation, DNC / consent fields, end reasons, cost fields → [note](notes/2026-11-18-R6-bland-synthflow-call-creation-dnc.md) (vendor n8n nodes + Bland CLI; no cost field found; Synthflow webhook signing not found)
@@ -86,7 +87,7 @@ can apply, a catalogue row, or a lab roadmap item.
 - [x] Retell webhook signature header name and retry policy for failed webhook deliveries → [note](notes/2026-11-08-R6-voice-webhooks-elevenlabs-calls.md) (`x-retell-signature` from a third-party receiver; 10 s / 3 retries / no delivery id only as search summary)
 - [ ] Open docs.retellai.com / elevenlabs.io when reachable: Retell retry backoff and what happens after the last failed delivery; ElevenLabs webhook header name, retry policy and `termination_reason` values; whether ElevenLabs `cost` is credits
 - [ ] Compliance for automated calls (TCPA / consent in the US, UK / EU rules): what an AI caller may and may not do — FCC 24-17 (2024-02-08, AI voice = artificial voice, prior express consent) known only from search summaries (2026-10-28, 2026-11-18); open FCC 24-17 / 47 CFR 64.1200 and check whether B2B calls to business lines need written consent
-- [ ] "Call when engaged" patterns: trigger a call task from email opens / replies / site visits without blocking the sequence
+- [ ] "Call when engaged" patterns: trigger a call task from email opens / replies / site visits without blocking the sequence — Aircall half answered (rep's Power Dialer queue + own phone → lead map, tags as dispositions, R6 2026-12-03); still open: how practitioners pause / resume the email step around the call in Smartlead / Instantly / lemlist
 
 ## R7 · CRM, pipeline & reporting
 - [x] HubSpot vs Attio vs Twenty vs Pipedrive over the API: upsert keys, duplicate handling, partial batch failures, merges, client retries, rate limits → [note](notes/2026-10-29-R7-crm-upsert-dedupe-limits.md) (from vendor SDKs; Attio from a third-party copy of its OpenAPI; limits only as search summary)
