@@ -79,6 +79,26 @@ data. `ab_test(table, as_of=..., metric="reply_rate", campaign=..., arms=..., co
 - Warnings: arms sent in non-overlapping windows (the test also measures the week),
   leads without a variant, variants pooled across campaigns.
 
+### Cost per meeting (`cost_per_meeting`)
+
+`cost_per_meeting(table, spend_lines, start=, end=, as_of=, tz=, campaign=)` returns a figure
+only when every cost is accounted for:
+
+- Each spend line needs `source` (invoice id, billing export, sheet row), `item`, `amount`,
+  a three-letter `currency` and a `start` / `end` period (inclusive dates); optional
+  `campaign`. A line missing any of them makes the status `incomplete_spend` and the value
+  `None` — dropping an unknown cost would only make the number look better.
+- A line that straddles the window (an annual licence in a monthly report) is refused, not
+  prorated by a guess; lines fully outside are listed as excluded. Mixed currencies give
+  `mixed_currency` and no value.
+- For one campaign, shared lines (no `campaign`) are excluded and listed, with a warning
+  that the figure is direct cost only.
+- Denominator: **CRM meetings** booked by delivered leads *first sent in the window*,
+  counted up to `as_of` (also per held meeting). Sequencer meeting labels are shown as
+  `label_meetings_info` with a warning when they disagree, never divided by. Zero meetings
+  is `no_meetings`, not 0. A window younger than end + `maturity_days` is `mature: false`.
+- Money is `Decimal`, output as strings rounded to cents.
+
 ### Reconciliation with vendor aggregates (`reconcile`)
 
 The vendor's dashboard checks the event pipeline; it is not the report. A

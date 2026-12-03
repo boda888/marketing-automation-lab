@@ -1,6 +1,7 @@
 """Outbound funnel reporting that reconciles (project 10)."""
 
 from .abtest import ABTest, Arm, Comparison, ab_test, two_proportion_z
+from .cost import CostPerMeeting, SpendError, SpendLine, cost_per_meeting, parse_spend_line
 from .events import (
     Event,
     EventError,
@@ -18,6 +19,7 @@ __all__ = [
     "ABTest",
     "Arm",
     "Comparison",
+    "CostPerMeeting",
     "UNKNOWN",
     "Event",
     "EventError",
@@ -29,14 +31,18 @@ __all__ = [
     "Rate",
     "ReconLine",
     "Reconciliation",
+    "SpendError",
+    "SpendLine",
     "VendorAggregate",
     "ab_test",
     "build_lead_table",
+    "cost_per_meeting",
     "funnel",
     "hubspot_meeting_outcome",
     "instantly_interest_event",
     "normalise_lead_key",
     "parse_event",
+    "parse_spend_line",
     "reconcile",
     "two_proportion_z",
 ]
