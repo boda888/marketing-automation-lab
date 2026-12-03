@@ -132,9 +132,7 @@ rejected or conflicted.
 
 ### Service and weekly workflow (`/v1/report`, `n8n/weekly-report.json`)
 
-`POST /v1/report` (bearer token; `app_from_env`, e.g. `uvicorn --factory reporting.api:app_from_env` — uvicorn
-is not a dependency — refuses to
-start without `REPORTING_API_TOKEN`, because the body holds every lead's e-mail) takes
+`POST /v1/report` (bearer token) takes
 `{as_of, events, attributes?, tz, grain, by, maturity_days, aggregates?, tolerance, spend?,
 ab_tests?}` and returns `{ok, alerts, text, funnel, reconciliations, cost, ab_tests, ingest}`.
 
@@ -142,6 +140,9 @@ ab_tests?}` and returns `{ok, alerts, text, funnel, reconciliations, cost, ab_te
   rejected by validation or redelivered with another payload, a vendor `mismatch`, a cost
   that could not be computed. A malformed webhook is an alert, never a 422 that would hide
   the week's report.
+- `app_from_env` (e.g. `uvicorn --factory reporting.api:app_from_env`; uvicorn is not a
+  dependency) refuses to start without `REPORTING_API_TOKEN`: the body holds every lead's
+  e-mail.
 - **422** for a parameter fault (unknown timezone, naive `as_of`, unknown group field, a
   malformed aggregate or A/B spec); **401** for a missing / wrong token.
 
