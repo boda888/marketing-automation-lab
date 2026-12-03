@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 from .leads import LeadRow, LeadTable
 
 GRAINS = ("week", "month")
-GROUP_FIELDS = ("segment", "signal", "campaign")
+GROUP_FIELDS = ("segment", "signal", "campaign", "variant")
 
 
 @dataclass(frozen=True)

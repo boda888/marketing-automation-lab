@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reporting"
-version = "0.0.3"
+version = "0.0.4"
 description = "Outbound funnel reporting that reconciles: raw per-lead events -> send-cohort funnel with named denominators -> checks against vendor aggregates"
 requires-python = ">=3.11"
 dependencies = []

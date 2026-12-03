@@ -1,5 +1,6 @@
 """Outbound funnel reporting that reconciles (project 10)."""
 
+from .abtest import ABTest, Arm, Comparison, ab_test, two_proportion_z
 from .events import (
     Event,
     EventError,
@@ -14,6 +15,9 @@ from .leads import UNKNOWN, LeadRow, LeadTable, build_lead_table
 from .reconcile import Reconciliation, ReconLine, VendorAggregate, reconcile
 
 __all__ = [
+    "ABTest",
+    "Arm",
+    "Comparison",
     "UNKNOWN",
     "Event",
     "EventError",
@@ -26,6 +30,7 @@ __all__ = [
     "ReconLine",
     "Reconciliation",
     "VendorAggregate",
+    "ab_test",
     "build_lead_table",
     "funnel",
     "hubspot_meeting_outcome",
@@ -33,4 +38,5 @@ __all__ = [
     "normalise_lead_key",
     "parse_event",
     "reconcile",
+    "two_proportion_z",
 ]

@@ -28,6 +28,7 @@ class LeadRow:
     campaign: str
     segment: str = UNKNOWN
     signal: str = UNKNOWN
+    variant: str = UNKNOWN  # copy variant of the first send (the A/B arm), Unknown if not sent
     first_sent_at: datetime | None = None
     hard_bounced_at: datetime | None = None
     soft_bounces: int = 0
@@ -103,7 +104,9 @@ def build_lead_table(
     for e in ordered:
         if e.kind == "sent":
             r = row_for(e.lead_key, e.campaign)
-            r.first_sent_at = _earliest(r.first_sent_at, e.at)
+            if r.first_sent_at is None or e.at < r.first_sent_at:
+                r.first_sent_at = e.at
+                r.variant = e.variant or UNKNOWN
 
     unattributed: list[tuple[Event, str]] = []
 

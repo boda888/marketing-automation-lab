@@ -6,7 +6,7 @@ arrives by webhook and by stats pull and is counted twice; Instantly's "meetings
 the number of leads someone tagged `meeting_booked`, not calendar events; and a meeting in
 the CRM is credited to whichever campaign the person who builds the sheet remembers.
 
-Status: **0.0.3** (in progress, 2026-12-02) — library + CLI with offline tests only.
+Status: **0.0.4** (in progress, 2026-12-03) — library + CLI with offline tests only.
 
 ## What exists
 
@@ -53,7 +53,31 @@ events + VendorAggregate --reconcile--> one line per metric: match / within_tole
   gives `None`, never 0. There is no "total meetings": CRM and label meetings stay apart.
 - `as_of` makes a report reproducible: later facts are ignored. Cohorts whose end +
   `maturity_days` (default 14) is after `as_of` are `mature: false` — still rising.
-- Group by any of `segment`, `signal`, `campaign`.
+- Group by any of `segment`, `signal`, `campaign`, `variant`.
+
+### A/B (A/Z) significance (`ab_test`)
+
+"Variant B has the higher reply rate" is only a result if B would still win with more
+data. `ab_test(table, as_of=..., metric="reply_rate", campaign=..., arms=..., control=...)`:
+
+- The **arm** of a lead is the `variant` of its first send in the campaign (a `sent` event
+  may carry `variant`; Instantly webhooks carry `step` and `variant`). No variant → `Unknown`,
+  in no arm, counted in `unknown_variant`.
+- **Same time to reply:** only leads first sent at least `maturity_days` (14) before
+  `as_of`; younger leads are listed per arm as `immature_excluded`, not counted as silent.
+- Metrics: `reply_rate`, `positive_rate`, `crm_meeting_rate` (over delivered) and
+  `hard_bounce_rate` (over sent). Sequencer meeting labels are not a test metric.
+- Test: two-sided two-proportion z-test with the pooled proportion (statsmodels'
+  `proportions_ztest` default; the tests pin p-values computed with it), plus an unpooled
+  confidence interval for the difference.
+- Verdicts: `insufficient_sample` (an arm under `min_per_arm`, default 100 delivered),
+  `too_few_events` (fewer than `min_expected` = 5 expected replies or non-replies per arm,
+  where the normal approximation fails), `significant` (names the higher arm) or
+  `no_difference_detected`. No p-value is given when the sample is too small.
+- **Many variants:** every arm is tested against the control at alpha / (k − 1)
+  (Bonferroni), so 26 A/Z variants do not produce a lucky winner.
+- Warnings: arms sent in non-overlapping windows (the test also measures the week),
+  leads without a variant, variants pooled across campaigns.
 
 ### Reconciliation with vendor aggregates (`reconcile`)
 
@@ -104,4 +128,8 @@ python -m pytest -q
   field names (`reply_count` vs `reply_count_unique` / `unique_replies`) disagree between
   sources (R7), so the mapping waits for a confirmed response shape.
 - Attribution is last-touch by first send; no multi-touch model.
+- A/B testing is a fixed-horizon test read once at `as_of`; re-reading it every day and
+  stopping at the first `significant` (peeking) inflates false winners. No sequential test.
+- Variant names come from the event; vendor variant ids (Instantly `variant` index,
+  Smartlead variant labels) are not mapped yet.
 - Maturity window is a fixed number of days, not learned from how late replies really arrive.

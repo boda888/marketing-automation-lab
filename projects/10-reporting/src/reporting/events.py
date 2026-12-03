@@ -97,6 +97,7 @@ class Event:
     meeting_source: str | None = None
     meeting_outcome: str | None = None
     deal_stage: str | None = None
+    variant: str | None = None  # sequencer copy variant of a send (A/B arm)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -138,7 +139,9 @@ def parse_event(raw: Mapping[str, Any]) -> Event:
         "at": parse_time(raw.get("at")),
         "campaign": _text(raw, "campaign", required=kind in {"sent", "bounce", "reply"}),
     }
-    if kind == "reply":
+    if kind == "sent":
+        fields["variant"] = _text(raw, "variant", required=False)
+    elif kind == "reply":
         fields["reply_kind"] = _choice(raw, "reply_kind", REPLY_KINDS, "unknown")
     elif kind == "bounce":
         fields["bounce_type"] = _choice(raw, "bounce_type", BOUNCE_TYPES, "unknown")
