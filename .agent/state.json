@@ -204,11 +204,12 @@
     "2026-12-01 05 ai-personalization 0.0.5-0.1.0 (v0.1): FastAPI POST /v1/first-line (one row -> line / segment / review + dropped_facts + usage; 422 malformed row, 500 contract with problems, 503 no_model when a row with usable facts meets a service without clients — never a silent segment line; no-usable-fact rows answered without any client) and n8n first-line-batch.json (no retry on the billable call, neverError + fullResponse, 60 s, 5 rows/s; batch gate stops the whole batch before any write on 401 / 500 / 503 / unknown outcome; Switch line / segment -> sequencer sub-workflow, review / 422 -> review queue, fallback -> alert + stop) with examples/demo-batch.json (7 .example rows) replayed offline; gate JavaScript executed under Node.js; 131 offline tests, no live LLM, never imported into a live n8n.",
     "2026-12-02 10 reporting 0.0.1-0.0.3: raw event vocabulary + EventLog dedupe/conflicts, per-(lead, campaign) table with last-prior-send attribution for CRM meetings / deals, send-cohort funnel with named denominators (delivered = sent - hard bounces, CRM and label meetings separate, None on zero denominator, as_of + maturity), JSON CLI + .example demo, reconcile() against Smartlead / Instantly-style aggregates under the vendor's attribution; 60 offline tests, no vendor API called.",
     "2026-12-03 research R6: Aircall — Power Dialer queue per user (numbers only), click-to-call via aircall-everywhere, tags / comments as dispositions, webhook token, AI Voice Agent outbound with required idempotency_key and async status (note 2026-12-03-R6-aircall-power-dialer-ai-voice-agent.md)",
-    "2026-12-03 10 reporting 0.0.4-0.1.0 (v0.1): A/B significance on mature send-cohort leads (pooled z-test, min sample + expected-count gate, Bonferroni over A/Z arms, window-overlap warnings), cost per CRM meeting that refuses spend lines without source / period or straddling the window, build_report + FastAPI /v1/report with alerts, n8n weekly-report workflow; 114 offline tests."
+    "2026-12-03 10 reporting 0.0.4-0.1.0 (v0.1): A/B significance on mature send-cohort leads (pooled z-test, min sample + expected-count gate, Bonferroni over A/Z arms, window-overlap warnings), cost per CRM meeting that refuses spend lines without source / period or straddling the window, build_report + FastAPI /v1/report with alerts, n8n weekly-report workflow; 114 offline tests.",
+    "Research R7 2026-12-04: LinkedIn and call funnel per lead + cross-channel meeting attribution (HeyReach stats event-dated by UTC day, uniqueLeadsContacted 0 per day, per-lead states without dated events, case-sensitive profile URL, no meeting status anywhere but the CRM) -> research/notes/2026-12-04-R7-linkedin-call-funnel-cross-channel-attribution.md; ROADMAP 10 cross-channel funnel item."
   ],
   "next_steps": [
     "14 calls & AI voice (current, after 10 reached v0.1): start with the call-task engine — task from engagement (reply, repeated opens, site visit) without blocking the sequence, CALL / Done / Callback states, own phone -> lead map with dedupe against the rep's Aircall Power Dialer queue and removal on stop / meeting (ROADMAP 14 first item, R6 2026-12-03); then the dialer / AI-voice adapter interface with a fake provider.",
-    "10 reporting (v0.1.0 shipped 2026-12-03) follow-ups: vendor mappers into events / VendorAggregate (Smartlead leads-statistics pull + by-sent-time day-wise stats, Instantly analytics overview and webhook `variant` index -> variant name, HubSpot meetings with outcome options read per portal) once response shapes are confirmed; suggested SQL migrations for outbound_events / spend_lines used by weekly-report.json; a sequential (always-valid) A/B test or a fixed read date so daily re-reads cannot peek; maturity window learned from the observed reply-delay distribution.",
+    "10 reporting (v0.1.0 shipped 2026-12-03) follow-ups: cross-channel funnel (person key = email or LinkedIn URL linked by exact identifiers, LinkedIn / call kinds from dated events, CRM meeting -> last touch in a lookback window + channels touched, HeyReach GetOverallStats reconciliation that never sums uniqueLeadsContacted per day — ROADMAP 10, R7 2026-12-04); vendor mappers into events / VendorAggregate (Smartlead leads-statistics pull + by-sent-time day-wise stats, Instantly analytics overview and webhook `variant` index -> variant name, HubSpot meetings with outcome options read per portal) once response shapes are confirmed; suggested SQL migrations for outbound_events / spend_lines used by weekly-report.json; a sequential (always-valid) A/B test or a fixed read date so daily re-reads cannot peek; maturity window learned from the observed reply-delay distribution.",
     "05 follow-ups (v0.1.0 shipped 2026-12-01): optional live Anthropic transport (stdlib urllib, opt-in, output_config.format, stop_reason checked before parse, timeout under the workflow's 60 s) scored on the eval set via clients_for= and wired into an app_from_env factory; one repair call on a parse error; grow the eval set with paraphrased injections the regex screen does not know and lines with harmless years; a batch endpoint only if per-row HTTP calls prove too slow.",
     "09 (v0.1.0 shipped 2026-11-27) follow-ups: vendor-side silent failures as watchdog inputs (Firecrawl skipped_no_credits, Instantly webhooks auto-disabled until /resume — poll GET /api/v2/webhooks for status -1 + timestamp_error, replay from /webhook-events?success=false&from=timestamp_error (official SDK, R4 2026-11-29) — R4 2026-11-05; Pipedrive GET /v1/webhooks is_active / remove_reason / last_http_status and Attio webhook status degraded — R7 2026-11-10) and 06 pending(older_than); optional external ping from watchdog.json so n8n being down is noticed; a replayed row whose replay execution died before commit or intake (today only a stale key) reported by the watchdog by row; Apollo usage_stats pre-flight seeding the budget's used count (0 credits, R9 2026-11-22); ops-table writer for Airtable / sheets (R1 2026-11-02 note) and Supabase / Postgres via PostgREST merge-duplicates upsert with in-chunk dedupe by conflict key and bisect-on-failure (R1 2026-11-13 note).; HeyReach sender status polled via GET /li_account/GetAccountStatus/{id} (no logged-out webhook) and inactive HeyReach webhooks as further watchdog inputs (R5 2026-11-30)",
     "08 follow-ups (v0.1 shipped 2026-11-11): dry_run flag on /v1/write (plan only, no call); persistent IdMap + SeenEvents (sqlite) and a cross-process writer lock / shared RateBudget; read X-HubSpot-RateLimit-* headers into RateBudget; lifecycle stages, assignment / territory rules, field-level ownership (ROADMAP 08 second item).",
@@ -291,24 +292,11 @@
     "10: event shapes follow the R7 note (vendor CLIs / n8n nodes read from npm); developers.hubspot.com, developer.instantly.ai, api.smartlead.ai ENOTFOUND on 2026-12-02. HubSpot outcome NO_SHOW spelling from a search summary only (unmapped values fall to unknown). Maturity window is a fixed day count; attribution is last-touch by first send; no vendor adapter or live data yet. Since 2026-12-03: A/B is a fixed-horizon test (re-reading daily and stopping at the first 'significant' inflates false winners); weekly-report.json never imported into a live n8n and its Postgres tables are a suggested schema without migrations; help.instantly.ai and instantly.ai ENOTFOUND, so Instantly's own A/Z auto-optimize rule (metric, minimum sends) is known only from a search summary."
   ],
   "last_run": {
-    "date": "2026-12-03",
-    "commits": 4,
-    "notes": "Evening run, budget 4: 10 reporting 0.0.4 -> 0.1.0 (A/B significance, cost per meeting, /v1/report + weekly n8n workflow); current_project -> 14-calls-ai-voice."
+    "date": "2026-12-04",
+    "commits": 2,
+    "notes": "Morning run, budget 2: research R7 (LinkedIn / call funnel per lead, cross-channel meeting attribution) + state update."
   },
   "run_log": [
-    {
-      "date": "2026-10-27",
-      "commits": 2,
-      "summary": "04-enrichment-verification v0.0.8: ApolloBulkMatch — bulk_match prefetch in chunks of <= 10 feeding the waterfall per record, alignment check (count + linkedin_url per slot) or outcome_unknown for the chunk, per-record BulkReport, duplicates billed once, single-match fallback; 262 tests in 04.",
-      "sources": [
-        "https://raw.githubusercontent.com/apolloio/apollo-mcp-plugin/main/README.md",
-        "https://raw.githubusercontent.com/apolloio/apollo-mcp-plugin/main/skills/sequence-load/SKILL.md",
-        "https://raw.githubusercontent.com/jeffersongoncalves/laravel-apollo/main/README.md",
-        "https://raw.githubusercontent.com/jeffersongoncalves/laravel-apollo/main/src/Resources/People.php",
-        "https://raw.githubusercontent.com/FromSmall2Big/Apollo-MCP/main/src/apollo_mcp_server.py"
-      ],
-      "research_note": "One web search (Apollo people/bulk_match details/matches) used as a summary only for the matches response key. docs.apollo.io failed DNS (ENOTFOUND), deepline.com proxy 403."
-    },
     {
       "date": "2026-10-28",
       "commits": 2,
@@ -1028,6 +1016,20 @@
         "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/nodes-base/nodes/Postgres/v2/actions/common.descriptions.ts (opened 2026-12-03: queryReplacement comma-separated before 2.8; from 2.8 one value per expression, arrays allowed)",
         "search summary only: help.instantly.ai/en/articles/6661549-a-z-testing (auto-optimize A/Z by reply / click / open rate; page itself ENOTFOUND)"
       ]
+    },
+    {
+      "date": "2026-12-04",
+      "commits": 2,
+      "summary": "Research R7 (budget 2): HeyReach GetOverallStats / ByCampaign event-dated by UTC day, no step analytics, uniqueLeadsContacted + autoTaggedInterested live but undocumented and uniqueLeadsContacted 0 on every day (read the range total), byDayStats shape disputed (array vs ISO-keyed object); leads carry leadConnectionStatus / leadMessageStatus / lastActionTime but no dated events or counts; auto-tag from the first reply stored on the lead; conversations list the whole inbox with campaignId empty live; profile-URL match case-sensitive; webhooks unsigned (correlation_id). No LinkedIn or dialer tool records a meeting -> CRM only; attribution = last touch + channels touched (lab rule). Note, STACK (HeyReach row + outbound-sdk row), 2 insights, research ROADMAP ticked + 2 new questions, root ROADMAP 10 cross-channel item. HeyReach docs / help, posthog, deepline, postman hosts ENOTFOUND.",
+      "sources": [
+        "https://registry.npmjs.org/outbound-sdk/-/outbound-sdk-0.24.0.tgz (opened 2026-12-04: README, CHANGELOG, HeyReach stats mapping + caveats list live-checked by its authors 2026-11-14/16/17, identity plugin, person_summary, channel_mix types)",
+        "https://registry.npmjs.org/@keystrokehq/heyreach/-/heyreach-0.1.6.tgz (opened 2026-12-04: GetOverallStats zod schema)",
+        "https://registry.npmjs.org/n8n-nodes-heyreach/-/n8n-nodes-heyreach-1.0.5.tgz (opened 2026-12-04: stats request body)",
+        "https://registry.npmjs.org/heyreach-mcp-server/-/heyreach-mcp-server-2.0.5.tgz (opened 2026-12-04: no per-campaign analytics endpoint)",
+        "https://registry.npmjs.org/@slates-integrations/heyreach/-/heyreach-0.3.0.tgz (opened 2026-12-04: SPEC endpoint list, stats typed any)",
+        "search summary only: cotera.co HeyReach doc (byDayStats keyed by ISO date), hubspot.com last-touch glossary, cometly.com multi-touch outbound attribution",
+        "docs.heyreach.io, help.heyreach.io, posthog.com, deepline.com, documenter.getpostman.com: ENOTFOUND 2026-12-04, not used"
+      ]
     }
   ],
   "research": {
@@ -1059,7 +1061,7 @@
       },
       "R7": {
         "name": "CRM, pipeline & reporting",
-        "last_researched": "2026-11-19"
+        "last_researched": "2026-12-04"
       },
       "R8": {
         "name": "AI agents & MCP over the stack",
