@@ -205,7 +205,8 @@
     "2026-12-02 10 reporting 0.0.1-0.0.3: raw event vocabulary + EventLog dedupe/conflicts, per-(lead, campaign) table with last-prior-send attribution for CRM meetings / deals, send-cohort funnel with named denominators (delivered = sent - hard bounces, CRM and label meetings separate, None on zero denominator, as_of + maturity), JSON CLI + .example demo, reconcile() against Smartlead / Instantly-style aggregates under the vendor's attribution; 60 offline tests, no vendor API called.",
     "2026-12-03 research R6: Aircall — Power Dialer queue per user (numbers only), click-to-call via aircall-everywhere, tags / comments as dispositions, webhook token, AI Voice Agent outbound with required idempotency_key and async status (note 2026-12-03-R6-aircall-power-dialer-ai-voice-agent.md)",
     "2026-12-03 10 reporting 0.0.4-0.1.0 (v0.1): A/B significance on mature send-cohort leads (pooled z-test, min sample + expected-count gate, Bonferroni over A/Z arms, window-overlap warnings), cost per CRM meeting that refuses spend lines without source / period or straddling the window, build_report + FastAPI /v1/report with alerts, n8n weekly-report workflow; 114 offline tests.",
-    "Research R7 2026-12-04: LinkedIn and call funnel per lead + cross-channel meeting attribution (HeyReach stats event-dated by UTC day, uniqueLeadsContacted 0 per day, per-lead states without dated events, case-sensitive profile URL, no meeting status anywhere but the CRM) -> research/notes/2026-12-04-R7-linkedin-call-funnel-cross-channel-attribution.md; ROADMAP 10 cross-channel funnel item."
+    "Research R7 2026-12-04: LinkedIn and call funnel per lead + cross-channel meeting attribution (HeyReach stats event-dated by UTC day, uniqueLeadsContacted 0 per day, per-lead states without dated events, case-sensitive profile URL, no meeting status anywhere but the CRM) -> research/notes/2026-12-04-R7-linkedin-call-funnel-cross-channel-attribution.md; ROADMAP 10 cross-channel funnel item.",
+    "Research R8 2026-12-05: agent-run vs n8n-run MCP calls (n8n 3.4.3 standalone MCP Client node: one tool per item, 60 s timeout, isError -> node error only from v1.1; MCP Server Trigger queue mode returns 'Worker tool execution timeout' after 120 s without stopping the worker; Claude API MCP connector tools-only, allow-lists, pinned tool list beta) -> research/notes/2026-12-05-R8-agent-vs-n8n-mcp-execution.md; ROADMAP 13 item edited (idempotent writes, job id past client timeouts)."
   ],
   "next_steps": [
     "14 calls & AI voice (current, after 10 reached v0.1): start with the call-task engine — task from engagement (reply, repeated opens, site visit) without blocking the sequence, CALL / Done / Callback states, own phone -> lead map with dedupe against the rep's Aircall Power Dialer queue and removal on stop / meeting (ROADMAP 14 first item, R6 2026-12-03); then the dialer / AI-voice adapter interface with a fake provider.",
@@ -218,7 +219,7 @@
     "04 follow-ups: EmailCheck.from_millionverifier (ok / catch_all / unknown / disposable / invalid; result \"error\" or a non-empty error raises, never a verdict — R3 2026-11-15); LeadMagic / BounceBan / Icypeas mappers (LeadMagic `unknown` incl. catch-all = unverified; BounceBan score -1 / HTTP 408 = unknown, DeepVerify as provenance; Icypeas NONE / SCHEDULED / IN_PROGRESS = pending, never a verdict) and an async bulk-job adapter pattern (idempotency key from the input list, bounded polling, results paged and checked against the job total — R3 2026-11-27) and an optional catch-all score field (ZeroBounce 0–10, 0 = unscored) kept as provenance on the catch-all cohort; match against existing CRM records; persistent store for ClayEmail pending/results and ResultCache with a freshness window; FastAPI callback route for Clay (secret header check -> receive) plus an n8n push/callback example; consume 01's needs_enrichment / missing_fields; phone ladder found -> checked -> callable with Trestle / Twilio Lookup mappers (activity 50 / is_valid null = unknown; R3 note 2026-11-04); live DNS adapter for EmailPrecheck (opt-in [live] extra).",
     "02/03 follow-ups: 02 capacity-planner readiness gate (warm-up days + optional vendor warm-up reading as provenance + seed placement result for the current copy; missing evidence -> held; pre-warmed still ramps; warm-up days from Instantly account timestamp_warmup_start, placement evidence as inbox / spam % over received plus missing = sent - received (no missing field) — R4 2026-11-29 — R4 2026-11-16); opt-in live-DNS smoke test; DMARCbis vs published RFC text; ATS board adapter (Greenhouse / Lever / Ashby): hiring events from a first-seen diff over (previous complete pull, this pull], vendor dates as provenance only, failed / partial pull -> Unknown (R2 2026-11-14); Form D funding adapter (amendments merged into the round, pooled funds dropped, dated by dateOfFirstSale); page-change signal source from scrape diffs (status >= 400 -> Unknown; changeTracking scrape item and Firecrawl /monitor page event, missing statusCode stays Unknown; dedupe search-monitor hits per event — R2 notes 2026-10-23, 2026-11-03); tier boost for independently confirmed signals; 02 bounce guard per mailbox on a rolling 14-day window with catch-all sends as their own cohort; tech-change adapter (BuiltWith add dated on or before FirstDetected, removal only when LastIndexed > LastDetected else Unknown; Wappalyzer month buckets at month precision) and leadership adapter (PDL recent_exec_hires.joined_date / job_start_date as event date, job_last_changed as observed-at provenance) — R2 2026-11-26.",
     "14 (later): voice adapters for Retell / Vapi / ElevenLabs / Bland / Synthflow behind one interface — own idempotency key + lookup before redial for all but Retell, free-string outcomes (Bland completed / answered_by / error_message, Synthflow call_status) mapped with an unmapped fallback, cost None where absent, Bland X-Webhook-Signature with call id + event dedupe (no timestamp), unsigned Synthflow callbacks re-read by call id; one consent / DNC gate before any create-call (R6 2026-11-18); Aircall as a human-dialer target (rep's Power Dialer queue + own phone -> lead map, tags as dispositions via a configurable map, webhook token compare) and an async-create state for Aircall AI Voice Agent (required idempotency_key, 409 = queued, PENDING -> COMPLETED / FAILED, expiry) (R6 2026-12-03).",
-    "13 (later): GTM MCP server design rules from R8 — server-side read-only mode, upsert writes with per-row created / updated / failed, HTTP transport refuses to start without auth; ship an n8n MCP Server Trigger example with Bearer auth; confirm non-read tools by form elicitation when the client declares it, otherwise return a plan id and require an approval recorded outside the MCP session (R8 2026-11-11)."
+    "13 (later): GTM MCP server design rules from R8 — server-side read-only mode, upsert writes with per-row created / updated / failed, HTTP transport refuses to start without auth; ship an n8n MCP Server Trigger example with Bearer auth; confirm non-read tools by form elicitation when the client declares it, otherwise return a plan id and require an approval recorded outside the MCP session (R8 2026-11-11); non-read tools idempotent on a caller key and job id + status tool for anything that can outlast client timeouts (n8n MCP Client 60 s, Server Trigger queue mode 120 s) — R8 2026-12-05."
   ],
   "known_gaps": [
     "01 n8n workflow is structure-tested only; never imported into a live n8n instance.",
@@ -289,27 +290,15 @@
     "09: a replayed DLQ row closes only through the loop's commit (or reopens through its intake); a replay execution that dies between push and either call leaves the row `replayed`, visible only as a stale key reservation. Whether n8n's Loop Over Items keeps per-item order under the kit's Wait nodes was read from SplitInBatchesV3 source (nodeContext items / done flag), not a live run.",
     "R4 2026-11-29: api.smartlead.ai, helpcenter.smartlead.ai, developer.instantly.ai, instantly.ai and hookdeck.com DNS-blocked. Instantly facts from the official SDK schema (no prose docs): retry schedule / count and the failure threshold for status -1 unknown; placement ESP / geo integer codes and warmup_status values unnamed; reply_received payload fields only from a third-party zod schema. Smartlead webhook signing (HMAC / Standard-Webhooks headers / JWT) only as search summary; payload secret_key and leadCorrespondence fields from a third-party relay.",
     "05: no LLM ever called — generator and reviewer run only against scripted FakeLLMClient answers, so the eval set measures the gates and fallbacks, not a model; the instruction screen is a narrow regex (unknown phrasings still reach the model, JSON-encoded with the policy stated); a harmless number or year in a line that no cited fact contains sends the row to the segment line; geography in the line caught only for names on other_geographies. Untrusted-content guidance (JSON-encode third-party text, state the policy in the system prompt) from platform.claude.com mitigate-jailbreaks opened 2026-11-30; tool_result delivery suggested there not used (single-turn structured output). 05 v0.1 (2026-12-01): n8n/first-line-batch.json never imported into a live n8n; the batch gate's JavaScript was run under Node.js with a minimal $input stand-in, not in n8n's Code-node sandbox; node parameters (batching, neverError / fullResponse, timeout, executeWorkflowTrigger inputSource passthrough, stopAndError) from n8n master source on GitHub because docs.n8n.io was unreachable; the API has no app_from_env (no live transport to build) and handles one row per call.",
-    "10: event shapes follow the R7 note (vendor CLIs / n8n nodes read from npm); developers.hubspot.com, developer.instantly.ai, api.smartlead.ai ENOTFOUND on 2026-12-02. HubSpot outcome NO_SHOW spelling from a search summary only (unmapped values fall to unknown). Maturity window is a fixed day count; attribution is last-touch by first send; no vendor adapter or live data yet. Since 2026-12-03: A/B is a fixed-horizon test (re-reading daily and stopping at the first 'significant' inflates false winners); weekly-report.json never imported into a live n8n and its Postgres tables are a suggested schema without migrations; help.instantly.ai and instantly.ai ENOTFOUND, so Instantly's own A/Z auto-optimize rule (metric, minimum sends) is known only from a search summary."
+    "10: event shapes follow the R7 note (vendor CLIs / n8n nodes read from npm); developers.hubspot.com, developer.instantly.ai, api.smartlead.ai ENOTFOUND on 2026-12-02. HubSpot outcome NO_SHOW spelling from a search summary only (unmapped values fall to unknown). Maturity window is a fixed day count; attribution is last-touch by first send; no vendor adapter or live data yet. Since 2026-12-03: A/B is a fixed-horizon test (re-reading daily and stopping at the first 'significant' inflates false winners); weekly-report.json never imported into a live n8n and its Postgres tables are a suggested schema without migrations; help.instantly.ai and instantly.ai ENOTFOUND, so Instantly's own A/Z auto-optimize rule (metric, minimum sends) is known only from a search summary.",
+    "R8 2026-12-05: developers.hubspot.com, university.clay.com, docs.n8n.io and modelcontextprotocol.io unreachable from the run environment (ENOTFOUND / proxy 403); HubSpot remote MCP tools and Clay connector credits remain search summaries; n8n MCP timeout behaviour read from the npm build, not run."
   ],
   "last_run": {
-    "date": "2026-12-04",
+    "date": "2026-12-05",
     "commits": 2,
-    "notes": "Morning run, budget 2: research R7 (LinkedIn / call funnel per lead, cross-channel meeting attribution) + state update."
+    "notes": "Morning run, budget 2: research R8 (agent-run vs n8n-run MCP calls and timeouts) + state update."
   },
   "run_log": [
-    {
-      "date": "2026-10-28",
-      "commits": 2,
-      "summary": "Research R6 (calls & AI voice): Retell vs Vapi vs JustCall over the API — call creation, double-dial guards (Retell idempotency_key + no SDK retry; Vapi no key, SDK retries create twice), DNC switches default off, Vapi campaign.predial fails closed, disconnection / ended reasons, cost in cents, JustCall signature not covering the body; note + STACK rows + 3 insights + research ROADMAP + root ROADMAP 14 edits.",
-      "sources": [
-        "https://registry.npmjs.org/retell-sdk/-/retell-sdk-6.2.14.tgz",
-        "https://registry.npmjs.org/@vapi-ai/server-sdk/-/server-sdk-3.0.0.tgz",
-        "https://registry.npmjs.org/n8n-nodes-justcall/-/n8n-nodes-justcall-1.0.4.tgz",
-        "https://registry.npmjs.org/@blandsdk/n8n-nodes-bland/-/n8n-nodes-bland-0.3.0.tgz",
-        "https://registry.npmjs.org/-/v1/search?text=aircall"
-      ],
-      "research_note": "Three web searches (Retell pricing, Vapi pricing, FCC TCPA AI-voice ruling) used as summaries only, labelled in the note. docs.vapi.ai and docs.retellai.com ENOTFOUND; other vendor hosts and fcc.gov proxy 403. Packages downloaded and read, not executed."
-    },
     {
       "date": "2026-10-28",
       "commits": 1,
@@ -1030,6 +1019,20 @@
         "search summary only: cotera.co HeyReach doc (byDayStats keyed by ISO date), hubspot.com last-touch glossary, cometly.com multi-touch outbound attribution",
         "docs.heyreach.io, help.heyreach.io, posthog.com, deepline.com, documenter.getpostman.com: ENOTFOUND 2026-12-04, not used"
       ]
+    },
+    {
+      "date": "2026-12-05",
+      "commits": 2,
+      "summary": "Research R8 (budget 2): agent-run vs n8n-run. n8n-nodes-langchain 3.4.3 adds a standalone MCP Client node (deterministic, one tool per item, sequential, 60 s default timeout; isError result -> node error only on v1.1+, v1 passes it as data; Tool variant from v1.3; client still declares no elicitation). MCP Server Trigger: regular mode no timeout, queue mode rejects after 120 s ('Worker tool execution timeout') with no worker cancel in the read files, session cleanup resolves pending calls with undefined. Claude API MCP connector: tools only, public HTTP only, allow/deny via mcp_toolset, unknown tool name = backend warning only, mcp-client-2026-09-15 pins tool lists. Registry: still no HubSpot / Clay.com entry; HubSpot manage_crm_objects confirmation and Clay credit parity as search summaries. Note, STACK (HubSpot, Clay, n8n rows), 3 insights, research ROADMAP ticked + 1 new question, ROADMAP 13 edited.",
+      "sources": [
+        "https://registry.npmjs.org/@n8n/n8n-nodes-langchain/-/n8n-nodes-langchain-3.4.3.tgz (opened 2026-12-05: McpClient, McpClientTool, shared/runtime + utils, McpTrigger/McpServer + execution strategies)",
+        "https://platform.claude.com/docs/en/agents-and-tools/mcp-connector (opened 2026-12-05)",
+        "https://registry.modelcontextprotocol.io/v0/servers?search=hubspot|clay|com.hubspot|com.clay (opened 2026-12-05)",
+        "https://registry.npmjs.org/@hubspot/mcp-server (opened 2026-12-05)",
+        "https://developers.hubspot.com/docs/apps/developer-platform/build-apps/remote-mcp-server-tools (search summary, not opened)",
+        "https://university.clay.com/docs/mcp-settings (search summary, not opened)",
+        "https://reply.io/blog/clay-mcp/ (search summary, not opened)"
+      ]
     }
   ],
   "research": {
@@ -1065,7 +1068,7 @@
       },
       "R8": {
         "name": "AI agents & MCP over the stack",
-        "last_researched": "2026-11-21"
+        "last_researched": "2026-12-05"
       },
       "R9": {
         "name": "Orchestration & reliability",
