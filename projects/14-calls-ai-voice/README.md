@@ -1,0 +1,89 @@
+# 14 · Calls & AI voice
+
+**The pain:** engaged leads never get a call, or the whole sequence stalls waiting for one.
+A "call" step inside the sequence blocks every lead behind it when reps cannot keep up; a
+call list kept beside it in a sheet drifts — leads who booked or unsubscribed still get
+rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
+which lead it was, because the dialer queue holds only a phone number.
+
+Status: **0.0.1** (2026-12-05) — library only: call-task engine and dialer-queue sync plan,
+offline tests. No API, n8n workflow or vendor adapter yet.
+
+## What exists
+
+```
+engagement events (reply class from 07, opens / clicks, site visits, stops)
+   --TaskEngine.ingest--> one open CallTask per lead: CALL -> Callback -> Done / Cancelled
+                          (sequence keeps running; rep outcome -> stop / continue hint)
+open tasks + live rep queues + PhoneMap
+   --plan_queue_sync--> add numbers per rep, remove entries (with reason), map rows,
+                        conflicts / foreign / awaiting-outcome reports
+```
+
+### Call tasks (`calls.tasks`)
+
+- **Triggers** (`TriggerRules`): a reply classified `interested` or `question` (project 07
+  vocabulary); `min_opens` (3) opens or `min_clicks` (2) clicks of distinct events within
+  `window_hours` (72); a visit to a high-intent path (`/pricing`, `/demo`, `/contact`).
+  An out-of-office reply or a single open is not a trigger.
+- **Never in front of the sequence.** Creating a task does nothing to the sequence. Only
+  facts that would also stop e-mail — `unsubscribe`, `bounce_hard`, `meeting_booked`,
+  `do_not_call`, a reply classified `not_interested` / `unsubscribe` / `wrong_person` —
+  cancel the open task and stop the lead from getting new ones.
+- **One open task per lead** across campaigns; further triggers are appended as evidence.
+  Every task lists the events behind it (`source`, `event_id`, `kind`); the task id is a
+  hash of the lead and the opening event, so a replay gives the same id.
+- **Skipped, with a reason**, never silently: `no_usable_phone` (placeholder, or no country
+  code — `normalise_phone` returns E.164 or `None` and never guesses a country),
+  `no_owner_rep`, `do_not_call`. Redelivered events (same `source` + `event_id`) change
+  nothing.
+- **States:** `call` → `callback` (rep sets `callback_at`; capped by `max_attempts`, after
+  which the task closes as `max_attempts`) → `call` again via `release_due(as_of)` → `done`
+  with an outcome, or `cancelled`. Illegal moves raise `TransitionError`.
+- **Outcomes** are a closed set (`connected`, `meeting`, `not_interested`, `do_not_call`,
+  `wrong_number`, `no_answer`, `voicemail`, `max_attempts`); vendor dispositions must be
+  mapped first. `complete()` returns the sequence hint: `stop` for meeting /
+  not interested / do-not-call (which also stop the lead), else `continue`.
+- **Cooldown:** after a task closes, a new one opens only after `cooldown_days` (14) — except
+  for a reply.
+
+### Dialer-queue sync (`calls.queue`)
+
+Shaped on Aircall's Power Dialer (one queue per user; entries `id`, `number`, `called`,
+`created_at`; add by number list, delete by entry id — read from the `aircall-api` 2.1.0
+client, research note [R6 2026-12-03](../../research/notes/2026-12-03-R6-aircall-power-dialer-ai-voice-agent.md)).
+
+- `plan_queue_sync(tasks, queues, phone_map, as_of)` is a pure diff against the queues **as
+  they are now**, so a lost add is planned again next run and a successful one is not
+  repeated.
+- A `call` task's number sits in its owner's queue exactly once; pending callbacks and
+  closed tasks are removed (`callback_pending`, `task_closed`); a reassigned task moves
+  (`reassigned`); duplicate entries are trimmed to the oldest (`duplicate_entry`).
+- One number on open tasks of two different leads (a shared switchboard) is queued for
+  neither and reported in `conflicts`; an existing lab entry for it is removed
+  (`shared_phone`).
+- An entry the dialer already `called` stays and is not re-added (`awaiting_outcome`) — the
+  disposition is pending.
+- `foreign`: entries the lab never mapped (hand-added by a rep, or unparsable) are reported,
+  never deleted. A hand-added entry that matches the rep's own open task is adopted.
+- `PhoneMap.apply(plan)` writes the map rows — call it after the vendor calls succeeded.
+  Rows are never deleted by the sync, so a late disposition for a closed task still joins
+  back to its lead with `lookup_number(raw_digits)`.
+
+## Run it
+
+```bash
+pip install -e ".[dev]"
+pytest -q
+```
+
+## Limits
+
+- In-memory only: `TaskEngine` and `PhoneMap` need a persistent store before real use.
+- No vendor calls: the Aircall shapes come from a third-party client read on 2026-12-03,
+  not from developer.aircall.io (unreachable from the run environment) or a live account.
+  The API's rate limit (429 + `Retry-After`) is not handled here; that is project 09's job.
+- Opens are a weak signal (privacy proxies pre-fetch images); thresholds are defaults, not
+  measured values.
+- Consent / calling-hours rules and the AI voice path (async create, idempotency key,
+  webhooks, outcome vocabulary) are the next ROADMAP items, not built yet.
