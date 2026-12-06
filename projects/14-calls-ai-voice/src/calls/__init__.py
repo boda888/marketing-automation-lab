@@ -2,6 +2,7 @@
 
 from calls.phone import normalise_phone
 from calls.queue import PhoneMap, QueueEntry, QueuePlan, plan_queue_sync
+from calls.store import CallStore
 from calls.tasks import (
     CallTask,
     EngagementEvent,
@@ -11,9 +12,10 @@ from calls.tasks import (
     TriggerRules,
 )
 
-__version__ = "0.0.1"
+__version__ = "0.0.2"
 
 __all__ = [
+    "CallStore",
     "CallTask",
     "EngagementEvent",
     "Lead",

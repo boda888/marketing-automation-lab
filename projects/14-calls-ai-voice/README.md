@@ -6,8 +6,8 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.1** (2026-12-05) — library only: call-task engine and dialer-queue sync plan,
-offline tests. No API, n8n workflow or vendor adapter yet.
+Status: **0.0.2** (2026-12-06) — library only: call-task engine, dialer-queue sync plan and
+a SQLite store for both, offline tests. No API, n8n workflow or vendor adapter yet.
 
 ## What exists
 
@@ -70,6 +70,29 @@ client, research note [R6 2026-12-03](../../research/notes/2026-12-03-R6-aircall
   Rows are never deleted by the sync, so a late disposition for a closed task still joins
   back to its lead with `lookup_number(raw_digits)`.
 
+### Persistence (`calls.store`)
+
+`CallStore(path)` keeps tasks, seen event keys, the events still inside the trigger window,
+stopped leads and the phone map in one SQLite file (WAL), so a restart neither re-opens a task
+for a redelivered webhook nor calls a lead who unsubscribed before it.
+
+```python
+store = CallStore("calls.db")
+with store.engine() as engine:  # BEGIN IMMEDIATE ... COMMIT
+    engine.ingest(event, lead)
+plan = plan_queue_sync(store.load_engine().tasks.values(), live_queues, store.load_phone_map(), now)
+# ... apply plan.add / plan.remove at the dialer, then:
+with store.phone_map() as phone_map:
+    phone_map.apply(plan)
+```
+
+- Each `with` block is one write transaction taken with `BEGIN IMMEDIATE`: a second process
+  waits up to `busy_timeout` and then fails with `sqlite3.OperationalError`, never
+  overwrites. An exception inside the block rolls everything back (the event is not even
+  marked seen, so it can be retried).
+- Only changed task rows are written; seen keys are insert-only; stops are never lifted.
+- `prune_events(as_of)` deletes events older than the trigger window; seen keys stay.
+
 ## Run it
 
 ```bash
@@ -79,7 +102,8 @@ pytest -q
 
 ## Limits
 
-- In-memory only: `TaskEngine` and `PhoneMap` need a persistent store before real use.
+- `CallStore` loads the whole state per transaction — fine for thousands of leads, not for
+  millions; there is no per-lead loading or schema migration yet.
 - No vendor calls: the Aircall shapes come from a third-party client read on 2026-12-03,
   not from developer.aircall.io (unreachable from the run environment) or a live account.
   The API's rate limit (429 + `Retry-After`) is not handled here; that is project 09's job.
