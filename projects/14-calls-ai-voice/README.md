@@ -6,8 +6,9 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.2** (2026-12-06) — library only: call-task engine, dialer-queue sync plan and
-a SQLite store for both, offline tests. No API, n8n workflow or vendor adapter yet.
+Status: **0.0.3** (2026-12-07) — call-task engine, dialer-queue sync plan, a SQLite store
+for both and a FastAPI service over the store; offline tests. No n8n workflow or vendor
+adapter yet.
 
 ## What exists
 
@@ -93,10 +94,37 @@ with store.phone_map() as phone_map:
 - Only changed task rows are written; seen keys are insert-only; stops are never lifted.
 - `prune_events(as_of)` deletes events older than the trigger window; seen keys stay.
 
+### API (`calls.api`)
+
+`uvicorn --factory calls.api:app_from_env` (`CALLS_API_TOKEN` required — the app refuses to
+start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every route but
+`/healthz`.
+
+| Route | Does |
+|---|---|
+| `POST /v1/calls/events` | `{items: [{event, lead}]}` (≤ 1000) → one decision per item (`created`, `appended`, `cancelled`, `skipped`, `duplicate_event`, …) plus `rejected` items (naive time, unknown kind, lead id mismatch) and `counts`; the valid items are ingested in one transaction |
+| `GET /v1/calls/tasks` / `/{task_id}` | tasks filtered by `state`, `rep_id`, `lead_id` |
+| `POST /v1/calls/tasks/{id}/outcome` | `{outcome, at}` → task + `sequence_hint` (`stop` / `continue`) |
+| `POST /v1/calls/tasks/{id}/callback` | `{at, callback_at}` (past the attempt cap the task closes as `max_attempts`) |
+| `POST /v1/calls/tasks/{id}/reassign` | `{rep_id, at}` |
+| `POST /v1/calls/queue/plan` | `{as_of, queues: {rep: [{id, number, called, created_at}]}}` → `released` (due callbacks moved back to CALL) and the plan: `add`, `remove` (with reason), `map_upserts`, `conflicts`, `awaiting_outcome`, `foreign` |
+| `POST /v1/calls/queue/commit` | `{rows}` → the map rows written; a row is rejected unless its task exists and it matches that task's lead and phone |
+
+- **Plan, then commit.** Planning writes nothing to the phone map. The workflow makes the
+  dialer calls and posts back only the `map_upserts` of reps whose add succeeded; a failed
+  add is simply planned again next tick. A row is still written for a task that closed in
+  between (the number *is* in the queue), so the next plan removes it as `task_closed`
+  instead of leaving it as an unremovable `foreign` entry.
+- **Status codes** for n8n's HTTP Request node: 200 when processed (a batch with rejected
+  items included); 404 unknown task; 409 a move the task does not allow — e.g. an outcome
+  posted after the lead unsubscribed mid-call (the task is already `cancelled` and stays
+  so); 422 unknown outcome, naive time, callback not after `at`; 401 wrong token. A failed
+  request changes nothing (one store transaction per request).
+
 ## Run it
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]"   # or ".[api]" to serve
 pytest -q
 ```
 
@@ -109,5 +137,7 @@ pytest -q
   The API's rate limit (429 + `Retry-After`) is not handled here; that is project 09's job.
 - Opens are a weak signal (privacy proxies pre-fetch images); thresholds are defaults, not
   measured values.
+- No n8n workflow yet: the schedule that pulls live queues, applies the plan at Aircall and
+  commits the map rows is the next step.
 - Consent / calling-hours rules and the AI voice path (async create, idempotency key,
   webhooks, outcome vocabulary) are the next ROADMAP items, not built yet.
