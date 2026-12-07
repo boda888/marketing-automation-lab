@@ -35,10 +35,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from calls.queue import MapRow, PhoneMap
 from calls.tasks import CallTask, EngagementEvent, TaskEngine, TriggerRules
@@ -78,6 +79,10 @@ CREATE TABLE IF NOT EXISTS phone_map (
     task_id   TEXT NOT NULL,
     rep_id    TEXT NOT NULL,
     queued_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS processed_keys (
+    key    TEXT PRIMARY KEY,
+    result TEXT NOT NULL
 );
 """
 
@@ -193,6 +198,50 @@ class CallStore:
         engine._stopped = dict(db.execute("SELECT lead_id, reason FROM stopped_leads"))
         return engine, snapshot
 
+    def _save_engine(
+        self,
+        db: sqlite3.Connection,
+        engine: TaskEngine,
+        snapshot: dict[str, str],
+        seen_before: set[tuple[str, str]],
+        stopped_before: dict[str, str],
+    ) -> None:
+        for task_id, task in engine.tasks.items():
+            doc = task_to_doc(task)
+            if snapshot.get(task_id) != doc:
+                db.execute(
+                    "INSERT INTO call_tasks (task_id, lead_id, state, doc) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT (task_id) DO UPDATE SET "
+                    "lead_id = excluded.lead_id, state = excluded.state, doc = excluded.doc",
+                    (task_id, task.lead_id, task.state, doc),
+                )
+        new_keys = engine._seen - seen_before
+        db.executemany(
+            "INSERT OR IGNORE INTO seen_events (source, event_id) VALUES (?, ?)",
+            sorted(new_keys),
+        )
+        db.executemany(
+            "INSERT OR IGNORE INTO lead_events "
+            "(source, event_id, lead_id, kind, at, campaign, reply_class, url) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (e.source, e.event_id, e.lead_id, e.kind, e.at.isoformat(), e.campaign,
+                 e.reply_class, e.url)
+                for events in engine._events.values()
+                for e in events
+                if e.key in new_keys
+            ],
+        )  # fmt: skip
+        db.executemany(
+            "INSERT INTO stopped_leads (lead_id, reason) VALUES (?, ?) "
+            "ON CONFLICT (lead_id) DO UPDATE SET reason = excluded.reason",
+            sorted(
+                (lead, reason)
+                for lead, reason in engine._stopped.items()
+                if stopped_before.get(lead) != reason
+            ),
+        )
+
     @contextmanager
     def engine(self) -> Iterator[TaskEngine]:
         """Load the engine, let the caller ingest / complete / reassign, write the changes."""
@@ -201,41 +250,31 @@ class CallStore:
             seen_before = set(engine._seen)
             stopped_before = dict(engine._stopped)
             yield engine
-            for task_id, task in engine.tasks.items():
-                doc = task_to_doc(task)
-                if snapshot.get(task_id) != doc:
-                    db.execute(
-                        "INSERT INTO call_tasks (task_id, lead_id, state, doc) "
-                        "VALUES (?, ?, ?, ?) ON CONFLICT (task_id) DO UPDATE SET "
-                        "lead_id = excluded.lead_id, state = excluded.state, doc = excluded.doc",
-                        (task_id, task.lead_id, task.state, doc),
-                    )
-            db.executemany(
-                "INSERT OR IGNORE INTO seen_events (source, event_id) VALUES (?, ?)",
-                sorted(engine._seen - seen_before),
+            self._save_engine(db, engine, snapshot, seen_before, stopped_before)
+
+    def once(
+        self, key: str, apply: Callable[[TaskEngine, PhoneMap], dict[str, Any]]
+    ) -> tuple[bool, dict[str, Any]]:
+        """Run `apply(engine, phone_map)` once per `key`, in one transaction with its result.
+
+        Returns `(True, result)` the first time; `(False, stored result)` for a key already
+        processed (a redelivered webhook). The phone map is read-only here. If `apply`
+        raises, nothing is written and the key stays unprocessed.
+        """
+        with self._write() as db:
+            row = db.execute("SELECT result FROM processed_keys WHERE key = ?", (key,)).fetchone()
+            if row:
+                return False, json.loads(row[0])
+            engine, snapshot = self._load_engine(db)
+            seen_before = set(engine._seen)
+            stopped_before = dict(engine._stopped)
+            result = apply(engine, self._load_map(db))
+            self._save_engine(db, engine, snapshot, seen_before, stopped_before)
+            db.execute(
+                "INSERT INTO processed_keys (key, result) VALUES (?, ?)",
+                (key, json.dumps(result, sort_keys=True)),
             )
-            new_keys = engine._seen - seen_before
-            db.executemany(
-                "INSERT OR IGNORE INTO lead_events "
-                "(source, event_id, lead_id, kind, at, campaign, reply_class, url) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                [
-                    (e.source, e.event_id, e.lead_id, e.kind, e.at.isoformat(), e.campaign,
-                     e.reply_class, e.url)
-                    for events in engine._events.values()
-                    for e in events
-                    if e.key in new_keys
-                ],
-            )  # fmt: skip
-            db.executemany(
-                "INSERT INTO stopped_leads (lead_id, reason) VALUES (?, ?) "
-                "ON CONFLICT (lead_id) DO UPDATE SET reason = excluded.reason",
-                sorted(
-                    (lead, reason)
-                    for lead, reason in engine._stopped.items()
-                    if stopped_before.get(lead) != reason
-                ),
-            )
+            return True, result
 
     def load_engine(self) -> TaskEngine:
         """Read-only snapshot (e.g. for `plan_queue_sync`); changes to it are not saved."""

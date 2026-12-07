@@ -13,6 +13,8 @@
 ``POST /v1/calls/queue/plan``               {as_of, queues} -> due callbacks released, plan
 ``POST /v1/calls/queue/commit``             {rows} -> phone-map rows written (after the dialer
                                             calls succeeded)
+``POST /v1/calls/aircall/webhook``          Aircall `call.tagged` / `call.ended` -> outcome
+                                            (body `token`, not the bearer token)
 ``GET  /healthz``
 
 Status codes, chosen for n8n's HTTP Request node:
@@ -36,13 +38,14 @@ from __future__ import annotations
 import hmac
 import json
 import os
-from datetime import datetime
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .dispositions import PayloadError, TagMap, apply_disposition, parse_aircall, verify_token
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
 from .store import CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
@@ -155,7 +158,13 @@ def _aware(at: datetime, name: str) -> None:
         raise HTTPException(422, f"{name} must carry a timezone offset")
 
 
-def create_app(store: CallStore, api_token: str | None = None) -> FastAPI:
+def create_app(
+    store: CallStore,
+    api_token: str | None = None,
+    *,
+    aircall_token: str | None = None,
+    tag_map: TagMap | None = None,
+) -> FastAPI:
     app = FastAPI(title="14 calls", version=__version__)
 
     def require_token(authorization: str | None = Header(default=None)) -> None:
@@ -297,6 +306,26 @@ def create_app(store: CallStore, api_token: str | None = None) -> FastAPI:
                 written.append(row.phone)
         return {"written": written, "rejected": rejected}
 
+    @app.post("/v1/calls/aircall/webhook")
+    def aircall_webhook(payload: Annotated[dict[str, Any], Body()]) -> dict:
+        """Aircall cannot send a bearer header: it puts the webhook token in the body.
+        Anything authenticated gets a 200 (Aircall retries non-2xx and disables the hook
+        after repeated failures), with what happened in `action`."""
+        if not aircall_token or tag_map is None:
+            raise HTTPException(503, "Aircall intake is not configured")
+        if not verify_token(payload.get("token"), aircall_token):
+            raise HTTPException(401, "missing or wrong webhook token")
+        try:
+            call = parse_aircall(payload)
+        except PayloadError as exc:
+            return {"action": "rejected", "reason": str(exc)}
+        if call is None:
+            return {"action": "ignored", "event": payload.get("event")}
+        first, result = store.once(
+            call.key, lambda engine, phone_map: apply_disposition(call, tag_map, engine, phone_map)
+        )
+        return result if first else {**result, "duplicate": True}
+
     @app.get("/healthz")
     def healthz() -> dict:
         return {"ok": True, "version": __version__}
@@ -311,4 +340,14 @@ def app_from_env() -> FastAPI:
     if not token:
         raise RuntimeError("CALLS_API_TOKEN is not set; refusing to serve without auth")
     path = os.environ.get("CALLS_DB_PATH", "calls.db")
-    return create_app(CallStore(path), api_token=token)
+    aircall_token = os.environ.get("CALLS_AIRCALL_WEBHOOK_TOKEN", "").strip() or None
+    tag_map = None
+    if aircall_token:
+        raw = os.environ.get("CALLS_AIRCALL_TAG_MAP", "").strip()
+        if not raw:
+            raise RuntimeError("CALLS_AIRCALL_TAG_MAP (JSON tag -> outcome) is required")
+        hours = float(os.environ.get("CALLS_CALLBACK_AFTER_HOURS", "24"))
+        tag_map = TagMap(json.loads(raw), timedelta(hours=hours))
+    return create_app(
+        CallStore(path), api_token=token, aircall_token=aircall_token, tag_map=tag_map
+    )

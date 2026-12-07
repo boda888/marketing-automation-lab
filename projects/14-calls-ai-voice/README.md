@@ -7,8 +7,8 @@ rung, the same number sits in a rep's dialer twice, and when the call ends nobod
 which lead it was, because the dialer queue holds only a phone number.
 
 Status: **0.0.3** (2026-12-07) — call-task engine, dialer-queue sync plan, a SQLite store
-for both and a FastAPI service over the store; offline tests. No n8n workflow or vendor
-adapter yet.
+for both, a FastAPI service over the store and an Aircall tag -> outcome intake; offline
+tests. No n8n workflow or voice-agent adapter yet.
 
 ## What exists
 
@@ -121,6 +121,36 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
   so); 422 unknown outcome, naive time, callback not after `at`; 401 wrong token. A failed
   request changes nothing (one store transaction per request).
 
+### Dispositions from Aircall tags (`calls.dispositions`)
+
+`POST /v1/calls/aircall/webhook` takes Aircall `call.tagged` and `call.ended` events. Aircall
+sends no signature and no custom header: the body carries the webhook's `token`, which is
+compared in constant time (`CALLS_AIRCALL_WEBHOOK_TOKEN`; the route answers 503 until it and
+a tag map are configured). Facts from the hookdeck `aircall-webhooks` skill (read
+2026-12-07; developer.aircall.io unreachable from the run environment): 5 s timeout,
+at-least-once and unordered delivery, retries then auto-disable on repeated failures. So
+every authenticated request gets a 200 with what happened in `action`:
+
+| `action` | When | Changes |
+|---|---|---|
+| `applied` | one mapped outcome, number in the phone map, task open | task `done` + `sequence_hint` |
+| `callback` | tag mapped to `callback` | task to `callback`, `callback_at` = call end + `CALLS_CALLBACK_AFTER_HOURS` (24) |
+| `needs_review` | no mapped tag; tags mapping to different outcomes; `callback` on a task already waiting | nothing |
+| `unmatched` | `raw_digits` anonymous or not in the phone map | nothing |
+| `late` | the task already closed (lead booked by e-mail, unsubscribed) | nothing |
+| `no_tags` / `ignored` / `rejected` | untagged call / other event / unusable payload | nothing |
+
+- **Tag map** (`CALLS_AIRCALL_TAG_MAP`, JSON `{"Meeting booked": "meeting", "Call back":
+  "callback", ...}`): account tags onto the closed outcome set; names match
+  case-insensitively; a map pointing at an unknown outcome or one tag at two outcomes
+  refuses to load. Extra unmapped tags next to a mapped one are returned as `ignored_tags`.
+- **Dedupe** on call id + event + `ended_at` + sorted tag ids, stored with the result in the
+  same transaction as the task change (`CallStore.once`): a redelivery returns the first
+  result with `duplicate: true`; a tag added later is a new delivery. If applying fails,
+  nothing is written and the next retry is processed.
+- The outcome's time is the call's `ended_at` (envelope `timestamp` if absent), not the
+  time the webhook arrived.
+
 ## Run it
 
 ```bash
@@ -137,6 +167,9 @@ pytest -q
   The API's rate limit (429 + `Retry-After`) is not handled here; that is project 09's job.
 - Opens are a weak signal (privacy proxies pre-fetch images); thresholds are defaults, not
   measured values.
+- The Aircall payload shape (`tags[]` as `{id, name}`, `raw_digits`, `ended_at`) comes from a
+  third-party skill and the R6 client read, not from a live delivery; the intake does not
+  check that the tagging user is the task's rep.
 - No n8n workflow yet: the schedule that pulls live queues, applies the plan at Aircall and
   commits the map rows is the next step.
 - Consent / calling-hours rules and the AI voice path (async create, idempotency key,
