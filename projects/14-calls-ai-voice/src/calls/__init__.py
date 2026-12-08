@@ -1,5 +1,6 @@
 """Call tasks that live beside the sequence, never in front of it."""
 
+from calls.aircall import AircallQueueClient, apply_plan, basic_auth, sync_queues
 from calls.dispositions import TagMap, apply_disposition, parse_aircall
 from calls.phone import normalise_phone
 from calls.queue import PhoneMap, QueueEntry, QueuePlan, plan_queue_sync
@@ -13,9 +14,10 @@ from calls.tasks import (
     TriggerRules,
 )
 
-__version__ = "0.0.3"
+__version__ = "0.0.4"
 
 __all__ = [
+    "AircallQueueClient",
     "CallStore",
     "CallTask",
     "EngagementEvent",
@@ -28,7 +30,10 @@ __all__ = [
     "TransitionError",
     "TriggerRules",
     "apply_disposition",
+    "apply_plan",
+    "basic_auth",
     "normalise_phone",
     "parse_aircall",
     "plan_queue_sync",
+    "sync_queues",
 ]

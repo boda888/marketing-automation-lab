@@ -6,9 +6,10 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.3** (2026-12-07) — call-task engine, dialer-queue sync plan, a SQLite store
-for both, a FastAPI service over the store and an Aircall tag -> outcome intake; offline
-tests. No n8n workflow or voice-agent adapter yet.
+Status: **0.0.4** (2026-12-08) — call-task engine, dialer-queue sync plan, a SQLite store
+for both, a FastAPI service over the store, an Aircall tag -> outcome intake and an Aircall
+Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit);
+offline tests against a fake Aircall. No n8n workflow or voice-agent adapter yet.
 
 ## What exists
 
@@ -121,6 +122,30 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
   so); 422 unknown outcome, naive time, callback not after `at`; 401 wrong token. A failed
   request changes nothing (one store transaction per request).
 
+### Aircall queue client (`calls.aircall`)
+
+`sync_queues(store, client, user_ids, as_of)` is one schedule tick without n8n in between:
+release due callbacks -> `GET` every rep's Power Dialer queue -> `plan_queue_sync` ->
+`DELETE` removals, then `POST` adds in chunks (`chunk_size` 50) -> write map rows.
+`user_ids` maps the lab's rep ids to Aircall user ids. Auth: `basic_auth(api_id,
+api_token)` or `"Bearer <oauth token>"`. The HTTP transport is a `send(HttpCall) ->
+HttpResponse` protocol (offline tests use an in-memory fake Aircall).
+
+- **No map row for an add that did not succeed.** A rejected (4xx), unknown or not-attempted
+  add commits nothing, so the next tick plans it again. A `POST` answered 5xx or timing out
+  after sending is `unknown` and **never re-sent**: the next tick reads the queue and adopts
+  the entry if it landed, or adds it if it did not — a lead is never put in the queue twice.
+- **A queue that cannot be read gets no adds** (`unread`: no user id, 404, malformed body,
+  rate limit). The planner treats a missing queue as empty, so adding to it would duplicate.
+- **Retries:** `GET` / `DELETE` retry on 408 / 425 / 429 / 5xx and transport errors with
+  1 s, 2 s, 4 s backoff; `POST` only on 429 or when the request surely never left. A
+  `DELETE` answered 404 counts as removed. A response without a `numbers` list is an error,
+  never an empty queue.
+- **Rate limit:** calls paced at 0.5 s (120 / min); a 429 waits `Retry-After` (seconds or
+  HTTP date) or 60 s when absent. A wait over `max_wait_seconds` (90) is not slept: the run
+  stops and every remaining call is reported `not_attempted` (the limit is per key).
+- `meta.next_page_link` is followed if present (up to 50 pages), only on the API's host.
+
 ### Dispositions from Aircall tags (`calls.dispositions`)
 
 `POST /v1/calls/aircall/webhook` takes Aircall `call.tagged` and `call.ended` events. Aircall
@@ -162,15 +187,19 @@ pytest -q
 
 - `CallStore` loads the whole state per transaction — fine for thousands of leads, not for
   millions; there is no per-lead loading or schema migration yet.
-- No vendor calls: the Aircall shapes come from a third-party client read on 2026-12-03,
-  not from developer.aircall.io (unreachable from the run environment) or a live account.
-  The API's rate limit (429 + `Retry-After`) is not handled here; that is project 09's job.
+- The Aircall client was never run against a live account: endpoint shapes come from the
+  third-party `aircall-api` 2.1.0 client (read 2026-12-03 and 2026-12-08), the 120 / min
+  limit and 60 s block from a search summary of Aircall's best-practices page
+  (developer.aircall.io unreachable from the run environment). Whether Aircall sends
+  `Retry-After`, paginates this list, caps numbers per `POST`, or answers 404 for a user
+  without a dialer campaign is unconfirmed; a missing campaign is reported as `unread`, not
+  created.
 - Opens are a weak signal (privacy proxies pre-fetch images); thresholds are defaults, not
   measured values.
 - The Aircall payload shape (`tags[]` as `{id, name}`, `raw_digits`, `ended_at`) comes from a
   third-party skill and the R6 client read, not from a live delivery; the intake does not
   check that the tagging user is the task's rep.
-- No n8n workflow yet: the schedule that pulls live queues, applies the plan at Aircall and
-  commits the map rows is the next step.
+- No n8n workflow and no live HTTP transport (`urllib`) for the client yet: a schedule that
+  calls `sync_queues` (or the plan / commit routes) is the next step.
 - Consent / calling-hours rules and the AI voice path (async create, idempotency key,
   webhooks, outcome vocabulary) are the next ROADMAP items, not built yet.
