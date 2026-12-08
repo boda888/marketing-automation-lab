@@ -8,8 +8,10 @@ can apply, a catalogue row, or a lab roadmap item.
 ## R1 · Account & contact sourcing
 - [ ] Clay vs Apollo vs AI Ark vs MoltSets for company + people search: filters, coverage, credits per 1,000 rows, export / API limits
 - [x] Which sourcing tools expose an MCP server or API that an agent (Claude) can drive directly; what that changes in the workflow → [note](notes/2026-10-22-R1-sourcing-mcp-servers.md)
-- [ ] Does Clay ship a first-party MCP server or agent API (not found in the MCP registry on 2026-10-22); check Clay docs when reachable
-- [ ] Apollo credits per MCP tool call (search vs match vs bulk match) and whether MCP calls count against API rate limits
+- [x] Does Clay ship a first-party MCP server or agent API → [note](notes/2026-12-08-R1-clay-apollo-mcp-tools-credits.md) (yes: hosted `api.clay.com/v3/mcp`, 18 tools, from a third-party package that wraps it; still not in the MCP Registry; Clay docs DNS-blocked)
+- [x] Apollo credits per MCP tool call (search vs match vs bulk match) and whether MCP calls count against API rate limits → [note](notes/2026-12-08-R1-clay-apollo-mcp-tools-credits.md) (match 1 credit, bulk ≤ 10 per call from vendor skills; search 0 credits and shared rate limits only as search summaries)
+- [ ] Clay MCP first-party (developers.clay.com / university.clay.com DNS-blocked 2026-12-08): does search spend credits, result cap per search, the two unlisted tools' arguments, whether admins can restrict which tools / Functions a seat sees
+- [ ] Apollo: is `organizations_bulk_enrich` charged per company (no credit warning in Apollo's own `prospect` skill) — measure with `usage_stats` before / after 10 rows on a trial key
 - [x] Lookalike sourcing from best customers: how tools do it, input format, quality checks → [note](notes/2026-11-24-R1-lookalike-sourcing-ocean-exa.md) (Ocean API shape from third-party n8n node + CLI; Exa / Explorium from SDK / MCP source; Clay + prices only search summaries)
 - [ ] Ocean.io first-party (docs / pricing DNS-blocked 2026-11-24): credits per lookalike result (1 vs 0.2), whether `excludeDomains` exists on v3 company search, rate limits; measure on a trial key with `credits/balance` before / after 100 rows
 - [ ] Lookalike quality on the owner's own seed sets (run outside the repo): ICP pass rate Ocean vs Apollo lookalikes vs Exa "pages similar to" on the same 10 seeds
