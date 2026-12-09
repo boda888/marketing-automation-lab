@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "calls"
-version = "0.0.4"
+version = "0.0.5"
 description = "Call tasks beside the sequence: engagement -> CALL / Callback / Done tasks, rep dialer-queue sync with an own phone -> lead map"
 requires-python = ">=3.11"
 dependencies = []
@@ -12,6 +12,9 @@ dependencies = []
 [project.optional-dependencies]
 api = ["fastapi>=0.110", "pydantic>=2.6"]
 dev = ["pytest>=8", "ruff>=0.5", "fastapi>=0.110", "pydantic>=2.6", "httpx>=0.27"]
+
+[project.scripts]
+calls-sync-queues = "calls.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

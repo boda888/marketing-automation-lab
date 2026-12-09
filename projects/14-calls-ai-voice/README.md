@@ -6,10 +6,12 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.4** (2026-12-08) — call-task engine, dialer-queue sync plan, a SQLite store
-for both, a FastAPI service over the store, an Aircall tag -> outcome intake and an Aircall
-Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit);
-offline tests against a fake Aircall. No n8n workflow or voice-agent adapter yet.
+Status: **0.0.5** (2026-12-09) — call-task engine, dialer-queue sync plan, a SQLite store
+for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
+Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
+stdlib HTTP transport for it and a `calls-sync-queues` CLI that runs one tick from env;
+tests against a fake Aircall in memory and over real HTTP on 127.0.0.1. No n8n workflow or
+voice-agent adapter yet.
 
 ## What exists
 
@@ -146,6 +148,33 @@ HttpResponse` protocol (offline tests use an in-memory fake Aircall).
   stops and every remaining call is reported `not_attempted` (the limit is per key).
 - `meta.next_page_link` is followed if present (up to 50 pages), only on the API's host.
 
+### HTTP transport and the sync CLI (`calls.transport`, `calls.cli`)
+
+`UrllibTransport` is the real `send()` (stdlib, no dependency): every status comes back as a
+response, **redirects are never followed** (urllib would turn a redirected `POST` into a
+body-less `GET` and report the add as done), only DNS failure / connection refused / TLS
+certificate errors count as "never left" (so a timed-out add stays `unknown`), errors carry
+method + URL without query string and never a header. `Content-Type: application/json` is
+sent on `GET` / `DELETE` too, as the `aircall-api` 2.1.0 client does because some Aircall
+endpoints reject a body-less request without it.
+
+```bash
+CALLS_DB_PATH=calls.db \
+CALLS_AIRCALL_API_ID=... CALLS_AIRCALL_API_TOKEN=... \
+CALLS_AIRCALL_USER_MAP='{"rep-a": 101, "rep-b": 102}' \
+calls-sync-queues            # or python -m calls.cli [--as-of ISO] [--chunk-size 50]
+```
+
+OAuth partners set `CALLS_AIRCALL_ACCESS_TOKEN` instead (both schemes at once is refused).
+The rep -> Aircall user map must be a JSON object of positive integers, and **one Aircall
+user on two reps is refused**: both reps would read and rewrite one queue and each tick
+would delete the other's lab-managed numbers. Output is one JSON report (`added`,
+`add_failed` with status, `removed`, `unread`, `map_written`, `rate_limited_for`,
+`needs_review` with conflicts / awaiting-outcome / foreign entries). Exit `0` = everything
+planned was done, `1` = something needs a look (alert on it; the next tick replans from the
+live queues, so do not retry), `2` = configuration error, nothing called. Foreign entries
+and conflicts are review items and do not fail the tick.
+
 ### Dispositions from Aircall tags (`calls.dispositions`)
 
 `POST /v1/calls/aircall/webhook` takes Aircall `call.tagged` and `call.ended` events. Aircall
@@ -199,7 +228,7 @@ pytest -q
 - The Aircall payload shape (`tags[]` as `{id, name}`, `raw_digits`, `ended_at`) comes from a
   third-party skill and the R6 client read, not from a live delivery; the intake does not
   check that the tagging user is the task's rep.
-- No n8n workflow and no live HTTP transport (`urllib`) for the client yet: a schedule that
-  calls `sync_queues` (or the plan / commit routes) is the next step.
+- The transport and CLI are tested against a local HTTP server, not Aircall. No n8n
+  schedule workflow calls the CLI (or the plan / commit routes) yet; that is the next step.
 - Consent / calling-hours rules and the AI voice path (async create, idempotency key,
   webhooks, outcome vocabulary) are the next ROADMAP items, not built yet.

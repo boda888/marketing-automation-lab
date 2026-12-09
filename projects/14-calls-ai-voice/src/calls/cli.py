@@ -1,0 +1,219 @@
+"""`calls-sync-queues`: one Power Dialer sync tick from the environment, for cron or n8n.
+
+    CALLS_DB_PATH=calls.db \\
+    CALLS_AIRCALL_API_ID=... CALLS_AIRCALL_API_TOKEN=... \\
+    CALLS_AIRCALL_USER_MAP='{"rep-a": 101, "rep-b": 102}' \\
+    calls-sync-queues            # or: python -m calls.cli
+
+Environment:
+
+- `CALLS_DB_PATH` — the same SQLite file the API serves (default `calls.db`);
+- `CALLS_AIRCALL_API_ID` + `CALLS_AIRCALL_API_TOKEN` (Basic auth, Aircall customers) **or**
+  `CALLS_AIRCALL_ACCESS_TOKEN` (OAuth, technology partners) — exactly one scheme;
+- `CALLS_AIRCALL_USER_MAP` — JSON object rep id -> Aircall user id (positive integer). Two
+  reps on one Aircall user is refused: both would read and rewrite the same queue, and each
+  tick would delete the other rep's lab-managed numbers;
+- `CALLS_AIRCALL_TIMEOUT` — seconds per connect / read (default 30);
+- `CALLS_AIRCALL_BASE_URL` — only for tests against a local server (default the public API).
+
+Prints one JSON report on stdout. Exit codes: `0` the tick did everything it planned; `1` it
+ran but something needs a look (a queue not read, a call failed / unknown / not attempted,
+a rate limit, a map row rejected) — the next tick replans from the live queues, so the code
+is for alerting, not for retrying; `2` configuration error, nothing was called. Credentials
+never appear in the report or in error messages.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urlparse
+
+from calls.aircall import (
+    BASE_URL,
+    AircallQueueClient,
+    SyncReport,
+    Transport,
+    basic_auth,
+    sync_queues,
+)
+from calls.store import CallStore
+from calls.transport import UrllibTransport
+
+
+class ConfigError(ValueError):
+    """The environment cannot run a tick; nothing was called."""
+
+
+@dataclass(frozen=True)
+class SyncConfig:
+    db_path: str
+    authorization: str
+    user_ids: dict[str, int]
+    timeout: float = 30.0
+    base_url: str = BASE_URL
+
+    def __repr__(self) -> str:  # never print the credentials
+        return f"SyncConfig(db_path={self.db_path!r}, user_ids={self.user_ids!r})"
+
+
+def parse_user_map(raw: str) -> dict[str, int]:
+    """`{"rep": user_id}` with non-empty rep ids, positive int ids, no id shared by two reps."""
+    if not raw.strip():
+        raise ConfigError("CALLS_AIRCALL_USER_MAP is required (JSON rep id -> Aircall user id)")
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ConfigError(f"CALLS_AIRCALL_USER_MAP is not JSON: {exc}") from None
+    if not isinstance(data, dict) or not data:
+        raise ConfigError("CALLS_AIRCALL_USER_MAP must be a non-empty JSON object")
+    out: dict[str, int] = {}
+    owner: dict[int, str] = {}
+    for rep, user in data.items():
+        rep = rep.strip()
+        if not rep:
+            raise ConfigError("CALLS_AIRCALL_USER_MAP has an empty rep id")
+        if isinstance(user, bool) or not isinstance(user, int) or user <= 0:
+            raise ConfigError(f"Aircall user id for {rep!r} must be a positive integer")
+        if rep in out:
+            raise ConfigError(f"rep {rep!r} appears twice after trimming")
+        if user in owner:
+            raise ConfigError(f"Aircall user {user} is mapped to both {owner[user]!r} and {rep!r}")
+        owner[user] = rep
+        out[rep] = user
+    return out
+
+
+def config_from_env(env: Mapping[str, str]) -> SyncConfig:
+    def get(name: str) -> str:
+        return env.get(name, "").strip()
+
+    api_id, api_token, oauth = (
+        get("CALLS_AIRCALL_API_ID"),
+        get("CALLS_AIRCALL_API_TOKEN"),
+        get("CALLS_AIRCALL_ACCESS_TOKEN"),
+    )
+    if oauth and (api_id or api_token):
+        raise ConfigError("set either CALLS_AIRCALL_ACCESS_TOKEN or the API id + token, not both")
+    if oauth:
+        authorization = f"Bearer {oauth}"
+    elif api_id and api_token:
+        authorization = basic_auth(api_id, api_token)
+    else:
+        raise ConfigError(
+            "Aircall credentials missing: CALLS_AIRCALL_API_ID + CALLS_AIRCALL_API_TOKEN "
+            "or CALLS_AIRCALL_ACCESS_TOKEN"
+        )
+    try:
+        timeout = float(get("CALLS_AIRCALL_TIMEOUT") or 30)
+    except ValueError:
+        raise ConfigError("CALLS_AIRCALL_TIMEOUT must be a number of seconds") from None
+    if not 0 < timeout <= 120:
+        raise ConfigError("CALLS_AIRCALL_TIMEOUT must be in (0, 120] seconds")
+    base_url = (get("CALLS_AIRCALL_BASE_URL") or BASE_URL).rstrip("/")
+    parsed = urlparse(base_url)
+    local = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
+    if not (parsed.scheme == "https" and parsed.hostname) and not local:
+        raise ConfigError("CALLS_AIRCALL_BASE_URL must be https (plain http only on localhost)")
+    return SyncConfig(
+        db_path=get("CALLS_DB_PATH") or "calls.db",
+        authorization=authorization,
+        user_ids=parse_user_map(env.get("CALLS_AIRCALL_USER_MAP", "")),
+        timeout=timeout,
+        base_url=base_url,
+    )
+
+
+def report_to_dict(rep: SyncReport, as_of: datetime) -> dict[str, Any]:
+    applied = rep.applied
+    out: dict[str, Any] = {
+        "as_of": as_of.isoformat(),
+        "released_callbacks": rep.released,
+        "unread": rep.unread,
+        "added": applied.added,
+        "add_failed": [
+            {"rep_id": r, "phone": p, "status": s, "detail": d}
+            for r, items in sorted(applied.add_failed.items())
+            for p, s, d in items
+        ],
+        "removed": [{"rep_id": r, "entry_id": e, "reason": why} for r, e, why in applied.removed],
+        "remove_failed": [
+            {"rep_id": r, "entry_id": e, "status": s, "detail": d}
+            for r, e, s, d in applied.remove_failed
+        ],
+        "map_written": rep.written,
+        "map_rejected": rep.rejected,
+        "rate_limited_for": applied.rate_limited_for,
+        "needs_review": {
+            "conflicts": rep.plan.conflicts,
+            "awaiting_outcome": rep.plan.awaiting_outcome,
+            "foreign": [{"rep_id": r, "entry_id": e, "number": n} for r, e, n in rep.plan.foreign],
+        },
+    }
+    out["ok"] = not (
+        rep.unread
+        or applied.add_failed
+        or applied.remove_failed
+        or rep.rejected
+        or applied.rate_limited_for is not None
+    )
+    return out
+
+
+def run(
+    config: SyncConfig,
+    as_of: datetime,
+    *,
+    transport: Transport | None = None,
+    chunk_size: int = 50,
+) -> dict[str, Any]:
+    client = AircallQueueClient(
+        transport or UrllibTransport(timeout=config.timeout),
+        config.authorization,
+        base_url=config.base_url,
+    )
+    with CallStore(config.db_path) as store:
+        rep = sync_queues(store, client, config.user_ids, as_of, chunk_size=chunk_size)
+    return report_to_dict(rep, as_of)
+
+
+def _as_of(value: str | None) -> datetime:
+    if value is None:
+        return datetime.now(UTC)
+    when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        raise argparse.ArgumentTypeError("--as-of needs a UTC offset")
+    return when
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    *,
+    transport: Transport | None = None,
+) -> int:
+    parser = argparse.ArgumentParser(prog="calls-sync-queues", description=__doc__.split("\n")[0])
+    parser.add_argument("--as-of", type=_as_of, default=None, help="ISO time with offset")
+    parser.add_argument("--chunk-size", type=int, default=50, help="numbers per add call")
+    args = parser.parse_args(argv)
+    try:
+        if args.chunk_size < 1:
+            raise ConfigError("--chunk-size must be >= 1")
+        config = config_from_env(os.environ if env is None else env)
+    except ConfigError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+        return 2
+    as_of = args.as_of or datetime.now(UTC)
+    report = run(config, as_of, transport=transport, chunk_size=args.chunk_size)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
