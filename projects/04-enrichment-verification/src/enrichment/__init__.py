@@ -46,6 +46,7 @@ from enrichment.fakes import FakeProvider
 from enrichment.ladder import (
     EMAILS_FOUND,
     NEVERBOUNCE_RESULT,
+    ZEROBOUNCE_HELD_SUB_STATUSES,
     ZEROBOUNCE_STATUS,
     CheckResult,
     EmailAssessment,
@@ -88,6 +89,7 @@ from enrichment.precheck import (
     load_domain_list,
 )
 from enrichment.waterfall import Provider, Waterfall, select_inputs
+from enrichment.zerobounce import ZeroBounceCallError, ZeroBounceRead, read_zerobounce
 
 __version__ = "0.1.0"
 
@@ -112,7 +114,11 @@ __all__ = [
     "PRECHECK_CHECKER",
     "RISK_WEIGHTS",
     "ROLE_LOCAL_PARTS",
+    "ZEROBOUNCE_HELD_SUB_STATUSES",
     "ZEROBOUNCE_STATUS",
+    "ZeroBounceCallError",
+    "ZeroBounceRead",
+    "read_zerobounce",
     "ApolloAuthError",
     "ApolloBulkMatch",
     "ApolloHTTPError",

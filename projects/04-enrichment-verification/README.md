@@ -106,7 +106,17 @@ address:
 - `EmailCheck.from_zerobounce(email, status, sub_status, checked_at=...)` maps
   ZeroBounce's `status` values (`valid`, `invalid`, `catch-all`, `unknown`,
   `spamtrap`, `abuse`, `do_not_mail`, from `ZBValidateStatus` in
-  zerobouncesdk 2.2.4); an unmapped status raises instead of guessing.
+  zerobouncesdk 2.2.4); an unmapped status raises instead of guessing. `valid`
+  with a held sub-status (`ai_agent_mailbox`, undocumented in the SDK 5.1.1
+  types) reads as `unknown`, so it cannot verify.
+- `read_zerobounce(body, checked_at=..., email=...)` reads a whole `/validate`
+  or `/validatebatch` body and splits it into `checks`, `pending` and `failed`:
+  a greylist re-check body with only `Message` is pending (not `unknown`);
+  batch `errors[]` entries are failed, never checks (the vendor's n8n node 1.1.7
+  emits them as items without `status`); an error for `all` addresses or a
+  top-level `error` raises `ZeroBounceCallError`; a result without `address` /
+  `status`, or for another address than `email`, raises. `processed_at` is not
+  used as the check time — the caller passes `checked_at`.
 - `EmailCheck.from_neverbounce(email, result, flags, checked_at=...)` maps
   NeverBounce's single-check `result` by name or code (`valid` 0, `invalid` 1,
   `disposable` 2 → do-not-mail, `catchall` 3, `unknown` 4, from NeverBounce's

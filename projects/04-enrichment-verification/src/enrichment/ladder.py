@@ -65,6 +65,12 @@ ZEROBOUNCE_STATUS = {
     "do_not_mail": CheckResult.DO_NOT_MAIL,
 }
 
+# Sub-statuses that keep a ZeroBounce ``valid`` from verifying (R3 2026-12-10): the SDK 5.1.1
+# types list ``ai_agent_mailbox`` without saying which status it comes with or what it means.
+# An address that may be an AI agent's inbox is not yet a person to prospect, so ``valid`` with
+# it is read as ``unknown`` (the lab cannot decide) and the sub-status is kept as context.
+ZEROBOUNCE_HELD_SUB_STATUSES = frozenset({"ai_agent_mailbox"})
+
 # NeverBounce single-check ``result`` names and their numeric codes 0-4 (VerifyStatus /
 # VerifyStatusCode in NeverBounce's n8n node 1.0.20). A disposable inbox may accept mail but
 # is not a person to prospect, so it is do-not-mail, not invalid.
@@ -120,16 +126,23 @@ class EmailCheck(BaseModel):
     def from_zerobounce(
         cls, email: str, status: str, sub_status: str = "", *, checked_at: datetime
     ) -> EmailCheck:
-        """Map a ZeroBounce validate result; unmapped statuses raise instead of guessing."""
+        """Map a ZeroBounce validate result; unmapped statuses raise instead of guessing.
+
+        ``valid`` with a sub-status in ``ZEROBOUNCE_HELD_SUB_STATUSES`` reads as ``unknown``.
+        """
         key = status.strip().lower()
         if key not in ZEROBOUNCE_STATUS:
             raise ValueError(f"unknown ZeroBounce status {status!r}")
-        code = f"{key}/{sub_status}" if sub_status else key
+        sub = sub_status.strip().lower()
+        code = f"{key}/{sub}" if sub else key
+        result = ZEROBOUNCE_STATUS[key]
+        if result is CheckResult.VALID and sub in ZEROBOUNCE_HELD_SUB_STATUSES:
+            result = CheckResult.UNKNOWN
         return cls(
             email=email,
             checker="zerobounce",
             checked_at=checked_at,
-            result=ZEROBOUNCE_STATUS[key],
+            result=result,
             provider_status=code,
         )
 
