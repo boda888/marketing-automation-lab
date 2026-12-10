@@ -13,6 +13,9 @@
 ``POST /v1/calls/queue/plan``               {as_of, queues} -> due callbacks released, plan
 ``POST /v1/calls/queue/commit``             {rows} -> phone-map rows written (after the dialer
                                             calls succeeded)
+``POST /v1/calls/queue/sync``               {as_of?} -> one Aircall Power Dialer tick (read ->
+                                            plan -> apply -> commit) as `calls-sync-queues`
+                                            runs it; 409 while another tick runs
 ``POST /v1/calls/aircall/webhook``          Aircall `call.tagged` / `call.ended` -> outcome
                                             (body `token`, not the bearer token)
 ``GET  /healthz``
@@ -22,7 +25,9 @@ Status codes, chosen for n8n's HTTP Request node:
 - 200 when the request was processed — a batch with rejected items is still a 200 and lists
   them in ``rejected`` (one malformed webhook must not block the rest of the batch);
 - 404 unknown task; 409 a state change the task does not allow (e.g. an outcome on a
-  cancelled task — the lead unsubscribed while the rep was dialling); 422 a request that
+  cancelled task — the lead unsubscribed while the rep was dialling), or a queue-sync tick
+  while another one holds the tick lock (nothing was read or called);
+- 503 the queue sync or the Aircall intake is not configured; 422 a request that
   cannot be processed as sent (unknown outcome, naive time, callback in the past);
 - 401 missing or wrong bearer token.
 
@@ -38,17 +43,20 @@ from __future__ import annotations
 import hmac
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .aircall import Transport
+from .cli import ConfigError, SyncConfig, config_from_env, run_tick
 from .dispositions import PayloadError, TagMap, apply_disposition, parse_aircall, verify_token
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
 from .store import CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
+from .ticklock import TickBusy
 
 MAX_ITEMS = 1_000
 MAX_QUEUE_ENTRIES = 5_000
@@ -118,6 +126,10 @@ class MapRowIn(BaseModel):
     queued_at: datetime
 
 
+class SyncRequest(BaseModel):
+    as_of: datetime | None = None  # default: the server's clock, not the caller's
+
+
 class CommitRequest(BaseModel):
     rows: list[MapRowIn] = Field(max_length=MAX_ITEMS)
 
@@ -164,7 +176,11 @@ def create_app(
     *,
     aircall_token: str | None = None,
     tag_map: TagMap | None = None,
+    sync: SyncConfig | None = None,
+    sync_transport: Transport | None = None,
 ) -> FastAPI:
+    if sync is not None and store.path == ":memory:":
+        raise ValueError("the queue-sync route needs a database file for its tick lock")
     app = FastAPI(title="14 calls", version=__version__)
 
     def require_token(authorization: str | None = Header(default=None)) -> None:
@@ -306,6 +322,20 @@ def create_app(
                 written.append(row.phone)
         return {"written": written, "rejected": rejected}
 
+    @app.post("/v1/calls/queue/sync", dependencies=auth)
+    def queue_sync(req: Annotated[SyncRequest | None, Body()] = None) -> dict:
+        """The scheduled tick for n8n (n8n 2.x ships without Execute Command). 200 with the
+        report whenever the tick ran — `ok: false` means look, not retry: the next tick
+        replans from the live queues. Plain `def`: FastAPI runs it in a worker thread."""
+        if sync is None:
+            raise HTTPException(503, "queue sync is not configured (CALLS_AIRCALL_USER_MAP)")
+        as_of = (req.as_of if req else None) or datetime.now(UTC)
+        _aware(as_of, "as_of")
+        try:
+            return run_tick(store, sync, as_of, transport=sync_transport)
+        except TickBusy as exc:
+            raise HTTPException(409, str(exc)) from None
+
     @app.post("/v1/calls/aircall/webhook")
     def aircall_webhook(payload: Annotated[dict[str, Any], Body()]) -> dict:
         """Aircall cannot send a bearer header: it puts the webhook token in the body.
@@ -348,6 +378,12 @@ def app_from_env() -> FastAPI:
             raise RuntimeError("CALLS_AIRCALL_TAG_MAP (JSON tag -> outcome) is required")
         hours = float(os.environ.get("CALLS_CALLBACK_AFTER_HOURS", "24"))
         tag_map = TagMap(json.loads(raw), timedelta(hours=hours))
+    sync = None
+    if os.environ.get("CALLS_AIRCALL_USER_MAP", "").strip():
+        try:
+            sync = config_from_env(os.environ)
+        except ConfigError as exc:
+            raise RuntimeError(f"queue sync misconfigured: {exc}") from None
     return create_app(
-        CallStore(path), api_token=token, aircall_token=aircall_token, tag_map=tag_map
+        CallStore(path), api_token=token, aircall_token=aircall_token, tag_map=tag_map, sync=sync
     )

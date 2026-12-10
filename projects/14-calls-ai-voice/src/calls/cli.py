@@ -20,7 +20,9 @@ Prints one JSON report on stdout. Exit codes: `0` the tick did everything it pla
 ran but something needs a look (a queue not read, a call failed / unknown / not attempted,
 a rate limit, a map row rejected) — the next tick replans from the live queues, so the code
 is for alerting, not for retrying; `2` configuration error, nothing was called. Credentials
-never appear in the report or in error messages.
+never appear in the report or in error messages. Exit `3`: another tick holds the lock on
+this database (`calls.ticklock`), so this one read and called nothing — overlapping ticks
+would both add the same number. The same tick runs behind `POST /v1/calls/queue/sync`.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ from calls.aircall import (
     sync_queues,
 )
 from calls.store import CallStore
+from calls.ticklock import TickBusy, TickLock
 from calls.transport import UrllibTransport
 
 
@@ -156,6 +159,20 @@ def report_to_dict(rep: SyncReport, as_of: datetime) -> dict[str, Any]:
             "foreign": [{"rep_id": r, "entry_id": e, "number": n} for r, e, n in rep.plan.foreign],
         },
     }
+    # counts only: safe for an alert channel (the lists above hold phone numbers)
+    out["counts"] = {
+        "released_callbacks": len(rep.released),
+        "unread_queues": len(rep.unread),
+        "added": sum(len(v) for v in applied.added.values()),
+        "add_failed": len(out["add_failed"]),
+        "removed": len(out["removed"]),
+        "remove_failed": len(out["remove_failed"]),
+        "map_written": len(rep.written),
+        "map_rejected": len(rep.rejected),
+        "conflicts": len(rep.plan.conflicts),
+        "awaiting_outcome": len(rep.plan.awaiting_outcome),
+        "foreign": len(rep.plan.foreign),
+    }
     out["ok"] = not (
         rep.unread
         or applied.add_failed
@@ -166,6 +183,26 @@ def report_to_dict(rep: SyncReport, as_of: datetime) -> dict[str, Any]:
     return out
 
 
+def run_tick(
+    store: CallStore,
+    config: SyncConfig,
+    as_of: datetime,
+    *,
+    transport: Transport | None = None,
+    chunk_size: int = 50,
+) -> dict[str, Any]:
+    """One tick on an open store under the per-database tick lock; `TickBusy` if another
+    tick (another process, or another request of the API) is running."""
+    client = AircallQueueClient(
+        transport or UrllibTransport(timeout=config.timeout),
+        config.authorization,
+        base_url=config.base_url,
+    )
+    with TickLock(store.path):
+        rep = sync_queues(store, client, config.user_ids, as_of, chunk_size=chunk_size)
+    return report_to_dict(rep, as_of)
+
+
 def run(
     config: SyncConfig,
     as_of: datetime,
@@ -173,14 +210,8 @@ def run(
     transport: Transport | None = None,
     chunk_size: int = 50,
 ) -> dict[str, Any]:
-    client = AircallQueueClient(
-        transport or UrllibTransport(timeout=config.timeout),
-        config.authorization,
-        base_url=config.base_url,
-    )
     with CallStore(config.db_path) as store:
-        rep = sync_queues(store, client, config.user_ids, as_of, chunk_size=chunk_size)
-    return report_to_dict(rep, as_of)
+        return run_tick(store, config, as_of, transport=transport, chunk_size=chunk_size)
 
 
 def _as_of(value: str | None) -> datetime:
@@ -210,7 +241,11 @@ def main(
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
         return 2
     as_of = args.as_of or datetime.now(UTC)
-    report = run(config, as_of, transport=transport, chunk_size=args.chunk_size)
+    try:
+        report = run(config, as_of, transport=transport, chunk_size=args.chunk_size)
+    except TickBusy as exc:
+        print(json.dumps({"ok": False, "skipped": "busy", "error": str(exc)}), file=sys.stderr)
+        return 3
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report["ok"] else 1
 

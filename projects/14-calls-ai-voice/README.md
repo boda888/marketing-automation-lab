@@ -6,12 +6,14 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.5** (2026-12-09) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.6** (2026-12-10) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
-stdlib HTTP transport for it and a `calls-sync-queues` CLI that runs one tick from env;
-tests against a fake Aircall in memory and over real HTTP on 127.0.0.1. No n8n workflow or
-voice-agent adapter yet.
+stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
+`POST /v1/calls/queue/sync` route that run one tick under a per-database tick lock, and an
+n8n schedule workflow ([`n8n/queue-sync-tick.json`](n8n/queue-sync-tick.json)) for it;
+tests against a fake Aircall in memory and over real HTTP on 127.0.0.1. No voice-agent
+adapter yet.
 
 ## What exists
 
@@ -112,6 +114,7 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
 | `POST /v1/calls/tasks/{id}/reassign` | `{rep_id, at}` |
 | `POST /v1/calls/queue/plan` | `{as_of, queues: {rep: [{id, number, called, created_at}]}}` → `released` (due callbacks moved back to CALL) and the plan: `add`, `remove` (with reason), `map_upserts`, `conflicts`, `awaiting_outcome`, `foreign` |
 | `POST /v1/calls/queue/commit` | `{rows}` → the map rows written; a row is rejected unless its task exists and it matches that task's lead and phone |
+| `POST /v1/calls/queue/sync` | `{as_of?}` → one Aircall Power Dialer tick (the CLI's report, `counts` included); 409 while another tick holds the lock; 503 until the Aircall sync is configured |
 
 - **Plan, then commit.** Planning writes nothing to the phone map. The workflow makes the
   dialer calls and posts back only the `map_upserts` of reps whose add succeeded; a failed
@@ -172,8 +175,37 @@ would delete the other's lab-managed numbers. Output is one JSON report (`added`
 `add_failed` with status, `removed`, `unread`, `map_written`, `rate_limited_for`,
 `needs_review` with conflicts / awaiting-outcome / foreign entries). Exit `0` = everything
 planned was done, `1` = something needs a look (alert on it; the next tick replans from the
-live queues, so do not retry), `2` = configuration error, nothing called. Foreign entries
-and conflicts are review items and do not fail the tick.
+live queues, so do not retry), `2` = configuration error, nothing called, `3` = another
+tick holds the lock, nothing read or called. Foreign entries and conflicts are review items
+and do not fail the tick. The report also carries `counts` (numbers of each list, no phone
+numbers) for alert channels.
+
+### One tick at a time, and the n8n schedule (`calls.ticklock`, `n8n/queue-sync-tick.json`)
+
+Two ticks that overlap — the schedule firing while a slow tick still waits out a 429, or
+cron and n8n both running it — would both read a queue without the number and both add it,
+so the rep's dialer holds the lead twice. Every tick (CLI or API) takes a non-blocking
+`flock` on `<db>.sync-lock`; the second one gives up at once (`TickBusy`: CLI exit 3, API
+409) without reading or calling anything. The kernel drops the lock when the holder dies,
+so a crashed tick leaves no stale lock. POSIX only.
+
+n8n 2.x no longer loads the Execute Command node unless `NODES_EXCLUDE` is changed (its
+default lists `n8n-nodes-base.executeCommand` — n8n `nodes.config.ts`, read 2026-12-10), so
+the workflow calls the API instead of the CLI. Set `CALLS_AIRCALL_USER_MAP` and the Aircall
+credentials (the CLI's variables) next to `CALLS_API_TOKEN` and the route is enabled
+(503 until then; a bad Aircall config stops the app at start-up).
+
+```
+Every 5 minutes -> POST /v1/calls/queue/sync {} (Header Auth, full response, never error,
+                   timeout 240 s, no retry)
+  200, ok: true   -> heartbeat ping to 09's watchdog (calls-queue-sync)
+  200, ok: false  -> alert with counts + unread rep ids only (no phone numbers) -> heartbeat
+  409 busy        -> no-op; no ping, so a lock held past the grace becomes a watchdog alert
+  anything else   -> Stop and Error -> the error workflow (09 error-alert) alerts
+```
+
+The tick time is the service's clock (`as_of` may still be posted, with an offset). Watch it
+in 09: `PUT /v1/watchdog/checks/calls-queue-sync {"period_seconds": 300, "grace_seconds": 900}`.
 
 ### Dispositions from Aircall tags (`calls.dispositions`)
 
@@ -228,7 +260,9 @@ pytest -q
 - The Aircall payload shape (`tags[]` as `{id, name}`, `raw_digits`, `ended_at`) comes from a
   third-party skill and the R6 client read, not from a live delivery; the intake does not
   check that the tagging user is the task's rep.
-- The transport and CLI are tested against a local HTTP server, not Aircall. No n8n
-  schedule workflow calls the CLI (or the plan / commit routes) yet; that is the next step.
+- The transport, CLI and sync route are tested against a local HTTP server, not Aircall; the
+  n8n workflow is checked for structure and its IF rules are fed the route's real answers,
+  but it was not imported into a running n8n. A tick still running when n8n's 240 s
+  timeout hits keeps going in the service; the next one gets 409.
 - Consent / calling-hours rules and the AI voice path (async create, idempotency key,
   webhooks, outcome vocabulary) are the next ROADMAP items, not built yet.

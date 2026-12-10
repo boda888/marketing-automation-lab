@@ -1,0 +1,374 @@
+{
+  "name": "14 calls: Aircall Power Dialer queue sync tick",
+  "nodes": [
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000001",
+      "name": "Every 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "notes": "Around the clock on purpose: a tick outside calling hours only reads the queues and releases due callbacks, and a steady cadence lets the 09 watchdog use one period. The tick time comes from the service's clock, not this trigger."
+    },
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "as-calls_url",
+              "name": "calls_url",
+              "value": "http://calls:8014",
+              "type": "string"
+            },
+            {
+              "id": "as-reliability_url",
+              "name": "reliability_url",
+              "value": "http://reliability:8009",
+              "type": "string"
+            },
+            {
+              "id": "as-alert_url",
+              "name": "alert_url",
+              "value": "https://alerts.ops.example/hooks/n8n",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000003",
+      "name": "Sync dialer queues (POST /v1/calls/queue/sync)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.calls_url }}/v1/calls/queue/sync",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={}",
+        "options": {
+          "timeout": 240000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "notes": "Header Auth credential: Authorization = Bearer <CALLS_API_TOKEN>. No retry: the service already retries reads / deletes and never re-sends an add whose answer was lost; the next tick replans from the live queues. Timeout 240 s, under the 5-minute period; if it still times out the service finishes the tick and the next one gets 409 (busy), not a second set of adds."
+    },
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000004",
+      "name": "Tick ran?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "status-200",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000005",
+      "name": "Tick clean?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ok-true",
+              "leftValue": "={{ $json.body.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000006",
+      "name": "Alert: queue sync needs a look",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.alert_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'Dialer queue sync ran with problems (unread queue, failed / unknown / not attempted call, rate limit or rejected map row). The next tick replans; look if it repeats. Execution ' + $execution.id, counts: $json.body.counts, unread_reps: Object.keys($json.body.unread || {}), rate_limited_for: $json.body.rate_limited_for }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Counts and rep ids only: the report's lists carry lead phone numbers, which stay in the execution log, not the alert channel. Continues on error so the heartbeat still pings: the tick itself ran."
+    },
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000007",
+      "name": "Heartbeat ok (POST /v1/watchdog/checks/calls-queue-sync/ping)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.reliability_url }}/v1/watchdog/checks/calls-queue-sync/ping",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ signal: 'ok', execution: $execution.id }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "notes": "Only after a tick that ran (clean or not). A 409 skip does not ping, so a tick stuck holding the lock shows up as down. Configure once in 09: PUT /v1/watchdog/checks/calls-queue-sync {period_seconds: 300, grace_seconds: 900}."
+    },
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000008",
+      "name": "Skipped: tick still running?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "status-409",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 409,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000009",
+      "name": "Skip: previous tick still running",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        340
+      ],
+      "parameters": {},
+      "notes": "Normal when a tick waits out an Aircall rate limit. Nothing was read or called; no ping, so a lock held for longer than the grace becomes a watchdog alert."
+    },
+    {
+      "id": "a7c3e2d1-0014-4b6f-9a10-000000000010",
+      "name": "Stop: queue sync refused",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        500
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'calls queue sync refused: HTTP ' + $json.statusCode + ' ' + JSON.stringify($json.body) }}"
+      },
+      "notes": "401 / 422 / 503 (sync not configured) / 5xx or the service unreachable: a configuration fault. The Error Workflow (09 error-alert) alerts."
+    }
+  ],
+  "connections": {
+    "Every 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Sync dialer queues (POST /v1/calls/queue/sync)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync dialer queues (POST /v1/calls/queue/sync)": {
+      "main": [
+        [
+          {
+            "node": "Tick ran?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tick ran?": {
+      "main": [
+        [
+          {
+            "node": "Tick clean?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skipped: tick still running?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tick clean?": {
+      "main": [
+        [
+          {
+            "node": "Heartbeat ok (POST /v1/watchdog/checks/calls-queue-sync/ping)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert: queue sync needs a look",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert: queue sync needs a look": {
+      "main": [
+        [
+          {
+            "node": "Heartbeat ok (POST /v1/watchdog/checks/calls-queue-sync/ping)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skipped: tick still running?": {
+      "main": [
+        [
+          {
+            "node": "Skip: previous tick still running",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: queue sync refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "errorWorkflow": "REPLACE_error_alert_workflow_id",
+    "saveDataErrorExecution": "all"
+  },
+  "pinData": {}
+}
