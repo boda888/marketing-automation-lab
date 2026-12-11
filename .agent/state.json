@@ -218,7 +218,8 @@
     "2026-12-09 14 calls 0.0.5: calls.transport.UrllibTransport (stdlib, redirects returned not followed, only DNS / refused / TLS-cert = never sent so a timed-out add stays unknown, method + URL without query in errors, no headers; Content-Type: application/json on GET / DELETE too, as the aircall-api 2.1.0 client does) and calls.cli / `calls-sync-queues` console script: one sync tick from env (CALLS_DB_PATH, Basic id + token or OAuth access token — not both, CALLS_AIRCALL_USER_MAP with positive int ids and one Aircall user per rep, timeout (0, 120], https base URL or localhost), JSON report (added / add_failed / removed / unread / map_written / rate_limited_for / needs_review), exit 0 ok / 1 alert / 2 config error with nothing called. Tests over real HTTP against a local fake Aircall server. 32 new tests (145 total).",
     "2026-12-10 research R3: ZeroBounce non-verdict shapes (greylist_processing Message-only body = pending, validatebatch ≤ 200 with per-address errors[] that the vendor n8n node 1.1.7 emits as items without status, 'all' error = failed call, timeout ranges, ai_agent_mailbox sub-status undocumented, MCP 0.8.0 limits); Icypeas OpenAPI as embedded in third-party @corsair-dev/icypeas 0.1.0 (sync phone search not charged on success:false, bulk credits-missing counter, HMAC-SHA1 webhook over lowercase(path + timestamp)). Note research/notes/2026-12-10-R3-zerobounce-greylist-batch-errors-icypeas-openapi.md; STACK rows, 2 INSIGHTS, research ROADMAP updated.",
     "2026-12-10 04 enrichment: enrichment.zerobounce.read_zerobounce — whole /validate or /validatebatch body -> checks / pending / failed (Message-only greylist body pending for the asked address, batch errors[] failed never checks, 'all' or top-level error raises ZeroBounceCallError, missing address / status or another address raises, processed_at not used as check time); EmailCheck.from_zerobounce holds valid + ai_agent_mailbox at unknown (ZEROBOUNCE_HELD_SUB_STATUSES); 28 new tests (348 in 04).",
-    "2026-12-10 14 calls 0.0.6: calls.ticklock.TickLock (non-blocking flock on <db>.sync-lock, released by the kernel when the holder dies; TickBusy) taken by every tick — CLI exit 3, API 409 — so overlapping ticks cannot both add one number; cli.run_tick on an open store + report counts (no phone numbers, for alert channels); POST /v1/calls/queue/sync (bearer, 503 until CALLS_AIRCALL_USER_MAP is set, server clock as default as_of, :memory: store refused); n8n/queue-sync-tick.json (Every 5 minutes -> sync, 200 ok -> 09 watchdog ping, 200 not ok -> counts-only alert -> ping, 409 -> no-op without ping, else Stop and Error) because n8n 2.x excludes Execute Command by default. 19 new tests (164)."
+    "2026-12-10 14 calls 0.0.6: calls.ticklock.TickLock (non-blocking flock on <db>.sync-lock, released by the kernel when the holder dies; TickBusy) taken by every tick — CLI exit 3, API 409 — so overlapping ticks cannot both add one number; cli.run_tick on an open store + report counts (no phone numbers, for alert channels); POST /v1/calls/queue/sync (bearer, 503 until CALLS_AIRCALL_USER_MAP is set, server clock as default as_of, :memory: store refused); n8n/queue-sync-tick.json (Every 5 minutes -> sync, 200 ok -> 09 watchdog ping, 200 not ok -> counts-only alert -> ping, 409 -> no-op without ping, else Stop and Error) because n8n 2.x excludes Execute Command by default. 19 new tests (164).",
+    "2026-12-11 Research R4: Instantly's native automation from the official @instantlyai/cli 0.3.0 — Connect workflows (/automation API, control nodes incl. Slack approval, revision-locked saves, real-action tests, private webhook URL without a secret, HubSpot Create Contact omits email -> not an upsert), AI Lead Finder agent (campaign top-ups, on_exhaustion, no owned-lead skip), SuperSearch signals filter (25 Autobound keys, 30-90 days, no evidence returned), custom_flow waterfall, Lifecycle API; Smartlead packages checked for signature verification (none); STACK / INSIGHTS / research ROADMAP updated; 03 / 06 next_steps edited."
   ],
   "next_steps": [
     "14 calls & AI voice (current, 0.0.6 on 2026-12-10: API, Aircall tag intake, queue client + sync_queues tick, urllib transport, CLI, tick lock, /v1/calls/queue/sync and the n8n schedule workflow done; ROADMAP 14 item 1 ticked): next — check the tagging user against the task's rep in the Aircall intake (Aircall user id -> rep via the CLI's user map; a tag from another user -> needs_review); one consent / calling-hours gate before queueing (per-lead timezone from the phone's country, rep calling window, DNC) so numbers are added only when they may be dialled; then the dialer / AI-voice adapter interface with a fake provider (async create state, own idempotency key, outcome vocabulary — ROADMAP 14 items 2-3); optionally an intake workflow pointing Aircall's webhook at /v1/calls/aircall/webhook.",
@@ -311,21 +312,11 @@
     "R3 2026-12-10: ZeroBounce facts come from the vendor's SDK 5.1.1 types, n8n node 1.1.7 source and MCP 0.8.0 README; Icypeas from its OpenAPI as embedded in third-party @corsair-dev/icypeas 0.1.0 (docs.zerobounce.net, api-doc.icypeas.com refused by the network policy, developer.millionverifier.com ENOTFOUND). The batch error entry shape, the greylist Message text, which status ai_agent_mailbox comes with, verify_plus cost, Icypeas DEBITED_NOT_FOUND billing and the signed webhook path value are unconfirmed; nothing was called live."
   ],
   "last_run": {
-    "date": "2026-12-10",
-    "commits": 1,
-    "notes": "Evening run, budget 1: 14 tick lock + /v1/calls/queue/sync + n8n schedule workflow, state folded into the one commit."
+    "date": "2026-12-11",
+    "commits": 2,
+    "notes": "Morning run, budget 2: research R4 (Instantly Connect / Lead Finder / SuperSearch signals) + state update."
   },
   "run_log": [
-    {
-      "date": "2026-11-04",
-      "commits": 1,
-      "summary": "Research R3: phone validation for calling lists. Trestle vendor n8n node 0.2.8 (GET /3.0/phone_intel, POST /1.1/real_contact, x-api-key; node replaces the item with the response, throws on empty phone, credential test spends a lookup) and Twilio Lookup v2 from twilio 6.2.0 (Fields packages, per-package error_code, batch /v2/batch/query with correlation_id, valid = numbering-plan validity, 429 auto-retry off). activity_score semantics (50 = not enough signals) and prices only as search summaries. Note, STACK rows, 3 insights, research ROADMAP 1 ticked + 2 new, root ROADMAP 04 phone-ladder item.",
-      "sources": [
-        "https://registry.npmjs.org/n8n-nodes-trestle/-/n8n-nodes-trestle-0.2.8.tgz",
-        "https://registry.npmjs.org/twilio/-/twilio-6.2.0.tgz"
-      ],
-      "research_note": "research/notes/2026-11-04-R3-phone-validation-trestle-twilio.md. Blocked: trestle-api.redoc.ly, docs.trestleiq.com (ENOTFOUND); trestleiq.com, twilio.com, activeprospect.com, deepline.com, github.com/TrestleIQ (proxy 403). Trestle field meanings, Twilio prices, Clay phone billing only as search summaries."
-    },
     {
       "date": "2026-11-04",
       "commits": 4,
@@ -1027,6 +1018,22 @@
         "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/%40n8n/config/src/configs/nodes.config.ts (NODES_EXCLUDE default lists n8n-nodes-base.executeCommand and localFileTrigger)",
         "search summary, not opened: https://github.com/n8n-io/n8n/issues/23439, https://community.n8n.io/t/unable-to-re-enable-execute-command-node-in-n8n-2-0-using-documented-environment-variables/238232 (Execute Command disabled by default in 2.0; queue-mode workers need the setting too)",
         "Not reachable 2026-12-10: docs.n8n.io (ENOTFOUND); api.github.com for n8n-io/n8n (repo scope)"
+      ]
+    },
+    {
+      "date": "2026-12-11",
+      "commits": 2,
+      "summary": "Research R4 (budget 2): official @instantlyai/cli 0.3.0 adds Instantly Connect native workflows (JSON docs over /api/v2/automation, Condition / Switch / Loop / Delay / Slack Approval, 409 revision lock, tests run real actions <= 10 / min with a reusable run_id, manual webhook trigger = private non-rotating URL, no secret option; vendor example says native HubSpot Create Contact omits email, so reply -> CRM is not a repeat-safe upsert), AI Lead Finder agent (tops a campaign up below min_active_leads, on_exhaustion pause / fallback / broaden, no owned-lead skip), SuperSearch signals (25 Autobound keys, 30-90-day window, leads only, no evidence URL / date), custom_flow waterfall and Lifecycle marketing email API. Four Smartlead packages: none verifies a webhook signature. 03 / 06 next_steps edited.",
+      "sources": [
+        "https://registry.npmjs.org/@instantlyai/cli/-/cli-0.3.0.tgz (skills/instantly-workflows SKILL.md + references + assets/examples.json, dist/mcp.js, README.md)",
+        "https://registry.npmjs.org/@instantlyai/cli/0.2.7 (tarball, diff baseline)",
+        "https://registry.npmjs.org/@jzakirov/smartlead/-/smartlead-0.3.2.tgz",
+        "https://registry.npmjs.org/@automateitplease/n8n-nodes-smartlead/-/n8n-nodes-smartlead-1.0.4.tgz",
+        "https://registry.npmjs.org/smartleadai-mcp/-/smartleadai-mcp-0.2.0.tgz",
+        "https://registry.npmjs.org/@mambalabsdev/mcp-sequencer-event-poller/-/mcp-sequencer-event-poller-1.0.3.tgz",
+        "https://registry.npmjs.org/-/v1/search (smartlead, lemlist mcp, standardwebhooks, instantly warmup)",
+        "search summary, not opened: https://helpcenter.smartlead.ai/en/articles/470-secure-your-smartlead-webhooks-with-signing-hmac",
+        "Not reachable 2026-12-11: api.smartlead.ai, helpcenter.smartlead.ai (ENOTFOUND); www.smartlead.ai, instantly.ai, developer.instantly.ai, www.zapmail.ai, www.mailforge.ai, docs.lemlist.com, developer.lemlist.com, app.lemlist.com (network policy 403)"
       ]
     }
   ],
