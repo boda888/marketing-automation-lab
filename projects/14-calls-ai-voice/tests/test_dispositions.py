@@ -261,3 +261,82 @@ def test_failed_apply_rolls_back_and_leaves_the_key_unprocessed(store):
     first, result = store.once("k1", lambda e, m: {"action": "ok"})
     assert first is True and result == {"action": "ok"}
     assert store.once("k1", lambda e, m: {"action": "other"}) == (False, {"action": "ok"})
+
+
+REPS = {"rep-a": 101, "rep-b": 102}
+
+
+@pytest.fixture
+def checked(store):
+    app = create_app(store, api_token=TOKEN, aircall_token=HOOK, tag_map=tag_map(), rep_users=REPS)
+    return TestClient(app)
+
+
+def test_tag_from_the_tasks_own_rep_applies(checked):
+    task_id = queued_task(checked)
+    r = post(checked, hook(["Meeting booked"], user={"id": 101, "name": "Rep A"}))
+    assert r["action"] == "applied"
+    assert task(checked, task_id)["outcome"] == "meeting"
+
+
+def test_tag_from_another_user_goes_to_review_and_never_closes_the_task(checked):
+    task_id = queued_task(checked)
+    r = post(checked, hook(["Not interested"], user={"id": 102}))
+    assert r["action"] == "needs_review" and r["reason"] == "call made by another user"
+    assert r["rep_id"] == "rep-a" and r["call_user_id"] == 102
+    assert task(checked, task_id)["state"] == "call"
+    # an Aircall user the lab does not know is just as foreign
+    r = post(checked, hook(["Not interested"], call_id=502, user={"id": 999}))
+    assert r["reason"] == "call made by another user"
+    # the rep's own call later still applies
+    r = post(checked, hook(["No answer"], call_id=503, minutes=120, user={"id": 101}))
+    assert r["action"] == "applied" and task(checked, task_id)["outcome"] == "no_answer"
+
+
+def test_call_without_a_user_or_rep_without_an_aircall_user_goes_to_review(checked, store):
+    task_id = queued_task(checked)
+    r = post(checked, hook(["No answer"]))
+    assert r["action"] == "needs_review" and r["reason"] == "call has no user"
+    r = post(checked, hook(["No answer"], call_id=502, user=None))
+    assert r["reason"] == "call has no user"
+    move = {"rep_id": "rep-z", "at": (T0 + timedelta(minutes=5)).isoformat()}
+    checked.post(f"/v1/calls/tasks/{task_id}/reassign", json=move, headers=AUTH)
+    r = post(checked, hook(["No answer"], call_id=503, user={"id": 101}))
+    assert r["reason"] == "task's rep has no Aircall user"
+    assert task(checked, task_id)["state"] == "call"
+
+
+def test_task_reassigned_after_the_old_reps_call_is_not_closed_by_that_call(checked):
+    task_id = queued_task(checked)
+    move = {"rep_id": "rep-b", "at": (T0 + timedelta(minutes=5)).isoformat()}
+    checked.post(f"/v1/calls/tasks/{task_id}/reassign", json=move, headers=AUTH)
+    r = post(checked, hook(["Do not call"], user={"id": 101}))
+    assert r["action"] == "needs_review" and r["rep_id"] == "rep-b"
+    assert post(checked, hook(["Do not call"], call_id=502, user={"id": 102}))["action"] == (
+        "applied"
+    )
+
+
+def test_late_and_unmatched_come_before_the_rep_check(checked):
+    assert post(checked, hook(["No answer"], user={"id": 102}))["action"] == "unmatched"
+
+
+def test_malformed_user_is_rejected():
+    for user, reason in (("101", "data.user must be an object"), ({"id": "101"}, "user.id")):
+        with pytest.raises(PayloadError, match=reason):
+            parse_aircall(hook(["No answer"], user=user))
+    assert parse_aircall(hook(["No answer"], user={"id": 7})).user_id == 7
+
+
+def test_app_from_env_checks_the_rep_with_the_queue_sync_user_map(monkeypatch, tmp_path):
+    monkeypatch.setenv("CALLS_API_TOKEN", TOKEN)
+    monkeypatch.setenv("CALLS_DB_PATH", str(tmp_path / "env.db"))
+    monkeypatch.setenv("CALLS_AIRCALL_WEBHOOK_TOKEN", HOOK)
+    monkeypatch.setenv("CALLS_AIRCALL_TAG_MAP", json.dumps(TAGS))
+    monkeypatch.setenv("CALLS_AIRCALL_API_ID", "id")
+    monkeypatch.setenv("CALLS_AIRCALL_API_TOKEN", "secret")
+    monkeypatch.setenv("CALLS_AIRCALL_USER_MAP", json.dumps(REPS))
+    app = TestClient(app_from_env())
+    queued_task(app)
+    r = post(app, hook(["No answer"], user={"id": 102}))
+    assert r["action"] == "needs_review" and r["reason"] == "call made by another user"

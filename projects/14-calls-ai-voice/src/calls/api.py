@@ -43,6 +43,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -178,10 +179,13 @@ def create_app(
     tag_map: TagMap | None = None,
     sync: SyncConfig | None = None,
     sync_transport: Transport | None = None,
+    rep_users: Mapping[str, int] | None = None,
 ) -> FastAPI:
     if sync is not None and store.path == ":memory:":
         raise ValueError("the queue-sync route needs a database file for its tick lock")
     app = FastAPI(title="14 calls", version=__version__)
+    if rep_users is None and sync is not None:
+        rep_users = sync.user_ids  # the queue sync's map also checks who tagged the call
 
     def require_token(authorization: str | None = Header(default=None)) -> None:
         if api_token is None:
@@ -352,7 +356,10 @@ def create_app(
         if call is None:
             return {"action": "ignored", "event": payload.get("event")}
         first, result = store.once(
-            call.key, lambda engine, phone_map: apply_disposition(call, tag_map, engine, phone_map)
+            call.key,
+            lambda engine, phone_map: apply_disposition(
+                call, tag_map, engine, phone_map, rep_users
+            ),
         )
         return result if first else {**result, "duplicate": True}
 

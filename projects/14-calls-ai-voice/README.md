@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.6** (2026-12-10) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.7** (2026-12-11) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -221,7 +221,7 @@ every authenticated request gets a 200 with what happened in `action`:
 |---|---|---|
 | `applied` | one mapped outcome, number in the phone map, task open | task `done` + `sequence_hint` |
 | `callback` | tag mapped to `callback` | task to `callback`, `callback_at` = call end + `CALLS_CALLBACK_AFTER_HOURS` (24) |
-| `needs_review` | no mapped tag; tags mapping to different outcomes; `callback` on a task already waiting | nothing |
+| `needs_review` | no mapped tag; tags mapping to different outcomes; `callback` on a task already waiting; the call's agent is not the task's rep (below) | nothing |
 | `unmatched` | `raw_digits` anonymous or not in the phone map | nothing |
 | `late` | the task already closed (lead booked by e-mail, unsubscribed) | nothing |
 | `no_tags` / `ignored` / `rejected` | untagged call / other event / unusable payload | nothing |
@@ -234,6 +234,15 @@ every authenticated request gets a 200 with what happened in `action`:
   same transaction as the task change (`CallStore.once`): a redelivery returns the first
   result with `duplicate: true`; a tag added later is a new delivery. If applying fails,
   nothing is written and the next retry is processed.
+- **Only the task's rep closes the task.** With `CALLS_AIRCALL_USER_MAP` set (the queue
+  sync's rep -> Aircall user map), the call's `data.user.id` — the agent who made or took the
+  call — must be the Aircall user of the task's rep. A colleague who rang the same number,
+  a call made before the task was reassigned, a call without a `user`, or a rep with no
+  Aircall user goes to `needs_review` with `reason`, `rep_id` and `call_user_id`; the
+  rep's own call later still applies. Without the map the check is off. Aircall tags carry
+  no tagger, so the call's agent stands in for "who tagged" (field names from the typed
+  `@leafwell/aircall-client` 0.0.8 `Call`, read 2026-12-11; a transferred call is checked
+  against `user` only).
 - The outcome's time is the call's `ended_at` (envelope `timestamp` if absent), not the
   time the webhook arrived.
 

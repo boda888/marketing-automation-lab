@@ -14,6 +14,10 @@ Webhook facts this module is built on (hookdeck/webhook-skills `aircall-webhooks
   payloads it cannot use), dedupes, and never depends on event order;
 - `raw_digits` is the other party's number (`anonymous` when withheld).
 
+Call object fields used for the rep check (`user`, `assigned_to`, `transferred_to`, `tags[]`
+as `{id, name, ...}` with no tagger field) come from the typed `@leafwell/aircall-client`
+0.0.8 `Call` interface (read 2026-12-11); `data.user` is the agent who took or made the call.
+
 Rules:
 - the outcome vocabulary is closed (`calls.tasks.OUTCOMES`) plus `callback`; account tags
   map onto it through `TagMap` (case-insensitive tag names); tags not in the map are
@@ -23,6 +27,11 @@ Rules:
 - a call whose number is not in the map, or is anonymous -> `unmatched`;
 - a task that is already closed (meeting booked by e-mail, unsubscribed) -> `late`: the
   disposition is recorded but changes nothing;
+- rep check (when the rep -> Aircall user map is configured): the call's `data.user.id`
+  must be the Aircall user of the task's rep. A call made by another user (a colleague who
+  rang the same number, a task reassigned since it was queued), a call without a user, or a
+  rep with no Aircall user -> `needs_review`, nothing applied — another rep's tag never
+  closes this rep's task;
 - dedupe key = call id + event + ended_at + sorted tag ids: the same tags redelivered are a
   duplicate; a tag added later is a new delivery and is processed.
 """
@@ -89,6 +98,7 @@ class TaggedCall:
     at: datetime
     ended_at: int | None
     tags: tuple[tuple[str, str], ...]  # (id, name)
+    user_id: int | None = None  # data.user.id: the Aircall agent on the call
 
     @property
     def key(self) -> str:
@@ -123,6 +133,12 @@ def parse_aircall(payload: Mapping[str, Any]) -> TaggedCall | None:
             raise PayloadError("each tag needs a name")
         tags.append((str(tag.get("id", "")), str(tag["name"])))
     raw = data.get("raw_digits")
+    user = data.get("user")
+    if user is not None and not isinstance(user, Mapping):
+        raise PayloadError("data.user must be an object")
+    user_id = user.get("id") if user is not None else None
+    if user_id is not None and (isinstance(user_id, bool) or not isinstance(user_id, int)):
+        raise PayloadError("data.user.id must be an integer user id")
     return TaggedCall(
         event=event,
         call_id=call_id,
@@ -130,14 +146,33 @@ def parse_aircall(payload: Mapping[str, Any]) -> TaggedCall | None:
         at=at,
         ended_at=ended_at,
         tags=tuple(tags),
+        user_id=user_id,
     )
 
 
+def rep_mismatch(call: TaggedCall, rep_id: str, rep_users: Mapping[str, int]) -> str | None:
+    """Why the call's agent is not the task's rep, or `None` when it is."""
+    expected = rep_users.get(rep_id)
+    if expected is None:
+        return "task's rep has no Aircall user"
+    if call.user_id is None:
+        return "call has no user"
+    if call.user_id != expected:
+        return "call made by another user"
+    return None
+
+
 def apply_disposition(
-    call: TaggedCall, tag_map: TagMap, engine: TaskEngine, phone_map: PhoneMap
+    call: TaggedCall,
+    tag_map: TagMap,
+    engine: TaskEngine,
+    phone_map: PhoneMap,
+    rep_users: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Apply one tagged call to its task. Returns a JSON-safe result with `action`:
-    applied, callback, no_tags, needs_review, unmatched, late."""
+    applied, callback, no_tags, needs_review, unmatched, late.
+
+    `rep_users` (rep id -> Aircall user id) turns the rep check on; `None` skips it."""
     base: dict[str, Any] = {"call_id": call.call_id, "event": call.event}
     names = [name for _, name in call.tags]
     if not names:
@@ -164,6 +199,16 @@ def apply_disposition(
         return {**base, "action": "unmatched", "reason": "mapped task not found"}
     if not task.is_open:
         return {**base, "action": "late", "task_state": task.state}
+    if rep_users is not None:
+        reason = rep_mismatch(call, task.rep_id, rep_users)
+        if reason is not None:
+            return {
+                **base,
+                "action": "needs_review",
+                "reason": reason,
+                "rep_id": task.rep_id,
+                "call_user_id": call.user_id,
+            }
     try:
         if outcome == CALLBACK:
             engine.schedule_callback(task.task_id, call.at, call.at + tag_map.callback_after)
