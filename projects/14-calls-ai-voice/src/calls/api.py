@@ -54,6 +54,7 @@ from . import __version__
 from .aircall import Transport
 from .cli import ConfigError, SyncConfig, config_from_env, run_tick
 from .dispositions import PayloadError, TagMap, apply_disposition, parse_aircall, verify_token
+from .hours import CallingHours
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
 from .store import CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
@@ -79,6 +80,7 @@ class LeadIn(BaseModel):
     phone: str | None = None
     owner_rep: str | None = None
     do_not_call: bool = False
+    timezone: str | None = None
 
 
 class ItemIn(BaseModel):
@@ -158,6 +160,7 @@ def plan_json(plan: QueuePlan) -> dict[str, Any]:
         ],
         "conflicts": plan.conflicts,
         "awaiting_outcome": plan.awaiting_outcome,
+        "held": plan.held,
         "foreign": [
             {"rep_id": rep, "entry_id": entry_id, "number": number}
             for rep, entry_id, number in plan.foreign
@@ -180,12 +183,15 @@ def create_app(
     sync: SyncConfig | None = None,
     sync_transport: Transport | None = None,
     rep_users: Mapping[str, int] | None = None,
+    calling_hours: CallingHours | None = None,
 ) -> FastAPI:
     if sync is not None and store.path == ":memory:":
         raise ValueError("the queue-sync route needs a database file for its tick lock")
     app = FastAPI(title="14 calls", version=__version__)
     if rep_users is None and sync is not None:
         rep_users = sync.user_ids  # the queue sync's map also checks who tagged the call
+    if calling_hours is None and sync is not None:
+        calling_hours = sync.hours  # one window for the plan route and the sync tick
 
     def require_token(authorization: str | None = Header(default=None)) -> None:
         if api_token is None:
@@ -299,7 +305,7 @@ def create_app(
         with store.engine() as engine:
             released = [t.task_id for t in engine.release_due(req.as_of)]
             tasks = list(engine.tasks.values())
-        plan = plan_queue_sync(tasks, queues, store.load_phone_map(), req.as_of)
+        plan = plan_queue_sync(tasks, queues, store.load_phone_map(), req.as_of, calling_hours)
         return {"released": released, "plan": plan_json(plan)}
 
     @app.post("/v1/calls/queue/commit", dependencies=auth)

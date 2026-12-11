@@ -112,6 +112,7 @@ def task_to_doc(task: CallTask) -> str:
             "outcome": task.outcome,
             "closed_at": _iso(task.closed_at),
             "history": [[_iso(at), a, b, note] for at, a, b, note in task.history],
+            "timezone": task.timezone,
         },
         sort_keys=True,
     )
@@ -134,6 +135,7 @@ def task_from_doc(doc: str) -> CallTask:
         outcome=d["outcome"],
         closed_at=_dt(d["closed_at"]),
         history=[(datetime.fromisoformat(at), a, b, note) for at, a, b, note in d["history"]],
+        timezone=d.get("timezone"),  # rows written before 0.0.8 have none
     )
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "calls"
-version = "0.0.7"
+version = "0.0.8"
 description = "Call tasks beside the sequence: engagement -> CALL / Callback / Done tasks, rep dialer-queue sync with an own phone -> lead map"
 requires-python = ">=3.11"
 dependencies = []

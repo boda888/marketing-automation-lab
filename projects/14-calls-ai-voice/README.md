@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.7** (2026-12-11) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.8** (2026-12-11) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -75,6 +75,27 @@ client, research note [R6 2026-12-03](../../research/notes/2026-12-03-R6-aircall
 - `PhoneMap.apply(plan)` writes the map rows — call it after the vendor calls succeeded.
   Rows are never deleted by the sync, so a late disposition for a closed task still joins
   back to its lead with `lookup_number(raw_digits)`.
+
+### Calling hours (`calls.hours`)
+
+A Power Dialer rings whatever is in the queue when the rep presses start, in the rep's
+time zone, not the lead's. With a window set (`CallingHours`, default Mon–Fri 09:00–18:00,
+`end` exclusive; CLI / API: `CALLS_CALLING_HOURS="mon-fri 09:00-18:00"`), each tick queues a
+number only while it is inside the window **in the lead's local time**; unset = no gate.
+
+- **Lead zone:** an explicit IANA zone on the lead (`timezone` in `/v1/calls/events`, e.g.
+  from enrichment or the CRM; a later event can supply it) wins; otherwise the phone's
+  country code, but only for the 48 countries whose numbers all share one UTC offset
+  (derived from libphonenumber's prefix -> zone data, `phonenumbers` 9.0.45, read
+  2026-12-11). +1, +7, +52, +55, +61, +62, +64, +34 (Canaries), +351 (Azores) span several
+  offsets and are never guessed. A misspelt explicit zone is not replaced by the phone's.
+- **Held, with a reason:** a task outside the window (`outside_calling_hours`) or without
+  a knowable zone (`timezone_unknown`) is not added and is listed in the plan's / report's
+  `held` (task id -> reason; `counts.held`); a lab entry of it is removed with that reason
+  and the next tick inside the window adds it again. The phone-map row stays, so a late
+  tag still joins back. A hand-added entry stays `foreign`.
+- Which hours are lawful where is the operator's decision; the default is business hours,
+  not legal advice. Do-not-call stays the task engine's stop (`do_not_call`).
 
 ### Persistence (`calls.store`)
 

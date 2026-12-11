@@ -42,6 +42,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from urllib.parse import urlparse
 
+from calls.hours import CallingHours
 from calls.queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
 from calls.store import CallStore
 
@@ -323,6 +324,7 @@ def _without_reps(plan: QueuePlan, reps: Iterable[str]) -> QueuePlan:
         conflicts=plan.conflicts,
         awaiting_outcome=plan.awaiting_outcome,
         foreign=plan.foreign,
+        held=plan.held,
     )
 
 
@@ -333,6 +335,7 @@ def sync_queues(
     as_of: datetime,
     *,
     chunk_size: int = 50,
+    hours: CallingHours | None = None,
 ) -> SyncReport:
     """One schedule tick: release due callbacks, read queues, plan, apply, commit.
 
@@ -363,7 +366,7 @@ def sync_queues(
         for rep in sorted(reps):
             if rep not in queues:
                 unread.setdefault(rep, f"rate limited for {exc.wait_seconds:.0f} s")
-    plan = _without_reps(plan_queue_sync(tasks, queues, phone_map, as_of), unread)
+    plan = _without_reps(plan_queue_sync(tasks, queues, phone_map, as_of, hours), unread)
     applied = apply_plan(client, plan, user_ids, chunk_size=chunk_size)
     written, rejected = commit_rows(store, applied.commit_rows)
     return SyncReport(released, unread, plan, applied, written, rejected)

@@ -99,6 +99,7 @@ class Lead:
     phone: str | None = None
     owner_rep: str | None = None
     do_not_call: bool = False
+    timezone: str | None = None  # IANA zone, e.g. "America/Chicago"; see calls.hours
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,7 @@ class CallTask:
     outcome: str | None = None
     closed_at: datetime | None = None
     history: list[tuple[datetime, str, str, str]] = field(default_factory=list)
+    timezone: str | None = None  # the lead's IANA zone when known (calling-hours gate)
 
     @property
     def is_open(self) -> bool:
@@ -255,6 +257,8 @@ class TaskEngine:
             for item in self._evidence_for(event):
                 if item not in task.evidence:
                     task.evidence.append(item)
+            if lead.timezone:  # a zone learned later (enrichment, CRM) reaches the gate
+                task.timezone = lead.timezone
             return Decision("appended", lead.lead_id, trigger, task)
 
         last = self.last_closed(lead.lead_id)
@@ -284,6 +288,7 @@ class TaskEngine:
             created_at=event.at,
             reason=trigger,
             evidence=self._evidence_for(event),
+            timezone=lead.timezone or None,
         )
         task.history.append((event.at, "", "call", trigger))
         self.tasks[task.task_id] = task

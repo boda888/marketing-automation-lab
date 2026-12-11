@@ -14,6 +14,9 @@ Environment:
   reps on one Aircall user is refused: both would read and rewrite the same queue, and each
   tick would delete the other rep's lab-managed numbers;
 - `CALLS_AIRCALL_TIMEOUT` — seconds per connect / read (default 30);
+- `CALLS_CALLING_HOURS` — e.g. `mon-fri 09:00-18:00` in each lead's local time
+  (`calls.hours`): numbers are queued only inside it; leads outside it or with an unknown
+  zone are reported in `held` and their lab entries removed. Unset = no gate;
 - `CALLS_AIRCALL_BASE_URL` — only for tests against a local server (default the public API).
 
 Prints one JSON report on stdout. Exit codes: `0` the tick did everything it planned; `1` it
@@ -45,6 +48,7 @@ from calls.aircall import (
     basic_auth,
     sync_queues,
 )
+from calls.hours import CallingHours
 from calls.store import CallStore
 from calls.ticklock import TickBusy, TickLock
 from calls.transport import UrllibTransport
@@ -61,6 +65,7 @@ class SyncConfig:
     user_ids: dict[str, int]
     timeout: float = 30.0
     base_url: str = BASE_URL
+    hours: CallingHours | None = None
 
     def __repr__(self) -> str:  # never print the credentials
         return f"SyncConfig(db_path={self.db_path!r}, user_ids={self.user_ids!r})"
@@ -124,7 +129,14 @@ def config_from_env(env: Mapping[str, str]) -> SyncConfig:
     local = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
     if not (parsed.scheme == "https" and parsed.hostname) and not local:
         raise ConfigError("CALLS_AIRCALL_BASE_URL must be https (plain http only on localhost)")
+    hours = None
+    if get("CALLS_CALLING_HOURS"):
+        try:
+            hours = CallingHours.parse(get("CALLS_CALLING_HOURS"))
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from None
     return SyncConfig(
+        hours=hours,
         db_path=get("CALLS_DB_PATH") or "calls.db",
         authorization=authorization,
         user_ids=parse_user_map(env.get("CALLS_AIRCALL_USER_MAP", "")),
@@ -156,6 +168,7 @@ def report_to_dict(rep: SyncReport, as_of: datetime) -> dict[str, Any]:
         "needs_review": {
             "conflicts": rep.plan.conflicts,
             "awaiting_outcome": rep.plan.awaiting_outcome,
+            "held": rep.plan.held,
             "foreign": [{"rep_id": r, "entry_id": e, "number": n} for r, e, n in rep.plan.foreign],
         },
     }
@@ -172,6 +185,7 @@ def report_to_dict(rep: SyncReport, as_of: datetime) -> dict[str, Any]:
         "conflicts": len(rep.plan.conflicts),
         "awaiting_outcome": len(rep.plan.awaiting_outcome),
         "foreign": len(rep.plan.foreign),
+        "held": len(rep.plan.held),
     }
     out["ok"] = not (
         rep.unread
@@ -199,7 +213,9 @@ def run_tick(
         base_url=config.base_url,
     )
     with TickLock(store.path):
-        rep = sync_queues(store, client, config.user_ids, as_of, chunk_size=chunk_size)
+        rep = sync_queues(
+            store, client, config.user_ids, as_of, chunk_size=chunk_size, hours=config.hours
+        )
     return report_to_dict(rep, as_of)
 
 

@@ -26,6 +26,10 @@ Rules:
 - entries the lab did not put there (no map row, or an unparsable number) are `foreign`:
   reported, never deleted — a rep may have added them by hand. A number that has a map
   row is lab-managed in every rep's queue;
+- with `hours` (`calls.hours.CallingHours`), a CALL task whose lead may not be rung now
+  (outside the window in the lead's local time, or a zone that cannot be known) is not
+  added; it is reported in `held` (task id -> reason) and a lab entry of it is removed
+  with that reason. The next tick inside the window adds it again;
 - map rows are never deleted by the sync: a late `call.tagged` for a closed task still
   joins back to its lead. A new task for the same phone overwrites the row.
 """
@@ -36,6 +40,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from calls.hours import CallingHours
 from calls.phone import normalise_phone
 from calls.tasks import CallTask
 
@@ -92,6 +97,7 @@ class QueuePlan:
     conflicts: dict[str, list[str]] = field(default_factory=dict)
     awaiting_outcome: list[str] = field(default_factory=list)
     foreign: list[tuple[str, int, str]] = field(default_factory=list)
+    held: dict[str, str] = field(default_factory=dict)  # task id -> calling-hours reason
 
     @property
     def is_empty(self) -> bool:
@@ -103,6 +109,7 @@ def plan_queue_sync(
     queues: Mapping[str, Iterable[QueueEntry]],
     phone_map: PhoneMap,
     as_of: datetime,
+    hours: CallingHours | None = None,
 ) -> QueuePlan:
     """Diff open CALL tasks against the reps' live queues. `queues` must hold every rep
     that has an open task or a mapped entry; a rep missing from it is treated as an empty
@@ -118,6 +125,7 @@ def plan_queue_sync(
         if t.is_open:
             by_phone.setdefault(t.phone, []).append(t)
     wanted: dict[str, CallTask] = {}  # phone -> CALL task that should be queued
+    held: dict[str, str] = {}  # phone -> why its CALL task may not be rung now
     for phone, owners in by_phone.items():
         leads = sorted({t.lead_id for t in owners})
         if len(leads) > 1:
@@ -125,7 +133,12 @@ def plan_queue_sync(
             continue
         call = [t for t in owners if t.state == "call"]
         if call:
-            wanted[phone] = call[0]
+            reason = hours.hold_reason(phone, call[0].timezone, as_of) if hours else None
+            if reason is None:
+                wanted[phone] = call[0]
+            else:
+                held[phone] = reason
+                plan.held[call[0].task_id] = reason
 
     present: set[tuple[str, str]] = set()  # (rep, phone) kept in a queue
     for rep_id in sorted(queues):
@@ -153,6 +166,8 @@ def plan_queue_sync(
                 continue
             if phone in plan.conflicts:
                 reason = "shared_phone"
+            elif phone in held:
+                reason = held[phone]
             elif task is not None:
                 reason = "reassigned"
             elif any(t.state == "callback" for t in by_phone.get(phone, [])):
