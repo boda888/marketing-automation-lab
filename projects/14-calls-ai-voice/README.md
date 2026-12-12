@@ -6,14 +6,15 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.8** (2026-12-11) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.9** (2026-12-12) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
 `POST /v1/calls/queue/sync` route that run one tick under a per-database tick lock, and an
 n8n schedule workflow ([`n8n/queue-sync-tick.json`](n8n/queue-sync-tick.json)) for it;
-tests against a fake Aircall in memory and over real HTTP on 127.0.0.1. No voice-agent
-adapter yet.
+tests against a fake Aircall in memory and over real HTTP on 127.0.0.1; and an AI
+voice-agent dispatch interface (gates before create, the lab's own idempotency key, async
+create states) with a fake provider. No real voice-agent adapter yet.
 
 ## What exists
 
@@ -96,6 +97,50 @@ number only while it is inside the window **in the lead's local time**; unset = 
   tag still joins back. A hand-added entry stays `foreign`.
 - Which hours are lawful where is the operator's decision; the default is business hours,
   not legal advice. Do-not-call stays the task engine's stop (`do_not_call`).
+
+### AI voice-agent dispatch (`calls.voice`)
+
+A human dialer only queues a number; an AI voice agent places the call itself, so every
+check that would stop a rep runs in code **before** the create request leaves.
+
+```python
+d = VoiceDispatcher(
+    provider,
+    agent_id="agent-1",
+    hours=CallingHours(),
+    dnc=dnc_numbers,
+    stop_reason=engine.stop_reason,
+)
+decision = d.dispatch(task, now, context={"first_name": "Ada"})
+# decision.action: created / held / skipped / in_flight / adopted / rejected /
+#                  outcome_unknown / needs_review; d.attempts is the ledger (key -> attempt)
+```
+
+- **Gates, in order:** the task is in `call` (a callback or closed task is skipped); the
+  lead is not stopped (`TaskEngine.stop_reason`: unsubscribe, meeting, a do-not-call
+  outcome); the number is not in `dnc`; the lead's local time is inside the calling window
+  (`held`: `outside_calling_hours`, `timezone_unknown`, or `calling_window_closing` when
+  under 60 s are left). An unresolved attempt passes the gates again before any re-send.
+- **Own idempotency key** per task attempt (`attempt_key`: same task + attempt number ->
+  same key; a callback gets a new one). One key creates at most one call; a later
+  dispatch for it returns `in_flight` with its state.
+- **Async create is a state:** an accepted create is `queued` (Aircall AI Voice Agent: 202
+  `PENDING`, no call yet), then `in_progress` / `completed` / `failed` via
+  `record_status(key, provider_status, at)`; final states never move back, unknown status
+  words are kept as detail.
+- **Expiry = the calling window:** `expires_at` is the earlier of `lifetime` (1 h) and the
+  end of today's window in the lead's zone, so a call stuck behind the vendor's concurrency
+  cap is dropped by the vendor instead of placed at 19:00 the lead's time.
+- **Unknown is never redialled blind.** A timeout / 5xx / 200 without a call id is
+  `outcome_unknown`. Next dispatch: a provider with a native key (`native_idempotency`:
+  Aircall 409 on reuse, Retell) gets the same key again; otherwise the call is looked up by
+  the key first (found -> `adopted`, not found -> re-sent); a provider that can do neither
+  leaves the attempt in `needs_review`, never re-sent. A 4xx is `rejected`, not retried.
+- `FakeVoiceProvider` scripts answers (`ok`, `reject`, `unknown_sent`, `unknown_lost`) and
+  counts calls placed per number, so tests prove "rings once".
+
+Not yet: a real provider adapter (Aircall AI Voice Agent first), persisting the attempt
+ledger in `CallStore`, and mapping call outcomes onto the task (ROADMAP 14 item 3).
 
 ### Persistence (`calls.store`)
 

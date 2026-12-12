@@ -13,14 +13,16 @@ from calls.tasks import (
     TransitionError,
     TriggerRules,
 )
+from calls.voice import FakeVoiceProvider, VoiceDispatcher, VoiceProvider
 
-__version__ = "0.0.8"
+__version__ = "0.0.9"
 
 __all__ = [
     "AircallQueueClient",
     "CallStore",
     "CallTask",
     "EngagementEvent",
+    "FakeVoiceProvider",
     "Lead",
     "PhoneMap",
     "QueueEntry",
@@ -29,6 +31,8 @@ __all__ = [
     "TaskEngine",
     "TransitionError",
     "TriggerRules",
+    "VoiceDispatcher",
+    "VoiceProvider",
     "apply_disposition",
     "apply_plan",
     "basic_auth",

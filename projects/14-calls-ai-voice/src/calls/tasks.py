@@ -185,6 +185,10 @@ class TaskEngine:
                 return task
         return None
 
+    def stop_reason(self, lead_id: str) -> str | None:
+        """Why the lead may not be called any more (unsubscribe, DNC, meeting...), or None."""
+        return self._stopped.get(lead_id)
+
     def last_closed(self, lead_id: str) -> CallTask | None:
         closed = [t for t in self.tasks.values() if t.lead_id == lead_id and t.closed_at]
         return max(closed, key=lambda t: t.closed_at) if closed else None
