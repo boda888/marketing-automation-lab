@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.9** (2026-12-12) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.10** (2026-12-12) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -14,7 +14,7 @@ stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
 n8n schedule workflow ([`n8n/queue-sync-tick.json`](n8n/queue-sync-tick.json)) for it;
 tests against a fake Aircall in memory and over real HTTP on 127.0.0.1; and an AI
 voice-agent dispatch interface (gates before create, the lab's own idempotency key, async
-create states) with a fake provider. No real voice-agent adapter yet.
+create states) with a fake provider and an Aircall AI Voice Agent provider.
 
 ## What exists
 
@@ -139,8 +139,26 @@ decision = d.dispatch(task, now, context={"first_name": "Ada"})
 - `FakeVoiceProvider` scripts answers (`ok`, `reject`, `unknown_sent`, `unknown_lost`) and
   counts calls placed per number, so tests prove "rings once".
 
-Not yet: a real provider adapter (Aircall AI Voice Agent first), persisting the attempt
-ledger in `CallStore`, and mapping call outcomes onto the task (ROADMAP 14 item 3).
+**Aircall AI Voice Agent** (`calls.aircall_voice.AircallVoiceProvider`, on the same
+`AircallQueueClient` — auth, pacing and retry table shared): `POST
+/v1/outbound-calls/agents/{agent_id}` with `contact_phone`, `idempotency_key`, `context`
+and `expiration_seconds` = seconds left until `expires_at`, clamped to 60..86,400 (shape
+from the `aircall-api` 2.1.0 client, not run against a live account).
+
+- 202 `{id, status: PENDING}` -> `queued` (the `id` is the outbound *request* id, not a
+  call id); 409 -> already queued (`duplicate`), so the key is native and a timed-out
+  create is safely re-sent with the same key; 5xx / timeout after send / a 202 without `id`
+  / a 429 wait over the limit -> `outcome_unknown`; other 4xx and 3xx -> `rejected` with
+  the vendor message.
+- A `context` value that looks like an ISO datetime without a `timezone` key is rejected
+  before anything is sent (Aircall requires the key for datetime values).
+- No read-back endpoint for an outbound request exists in the client, so `lookup` raises
+  `LookupUnsupported`; `ai_voice_agent.*` webhooks carry `call_id` + the external number,
+  so a call joins back through the number.
+
+Not yet: persisting the attempt ledger in `CallStore`, an API route / n8n workflow for
+dispatch, `ai_voice_agent.*` webhook intake, Retell / Vapi / ElevenLabs / Bland providers,
+and mapping call outcomes onto the task (ROADMAP 14 item 3).
 
 ### Persistence (`calls.store`)
 

@@ -1,6 +1,7 @@
 """Call tasks that live beside the sequence, never in front of it."""
 
 from calls.aircall import AircallQueueClient, apply_plan, basic_auth, sync_queues
+from calls.aircall_voice import AircallVoiceProvider
 from calls.dispositions import TagMap, apply_disposition, parse_aircall
 from calls.phone import normalise_phone
 from calls.queue import PhoneMap, QueueEntry, QueuePlan, plan_queue_sync
@@ -15,10 +16,11 @@ from calls.tasks import (
 )
 from calls.voice import FakeVoiceProvider, VoiceDispatcher, VoiceProvider
 
-__version__ = "0.0.9"
+__version__ = "0.0.10"
 
 __all__ = [
     "AircallQueueClient",
+    "AircallVoiceProvider",
     "CallStore",
     "CallTask",
     "EngagementEvent",
