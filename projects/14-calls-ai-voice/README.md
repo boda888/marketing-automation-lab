@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.10** (2026-12-12) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.11** (2026-12-13) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -159,6 +159,42 @@ from the `aircall-api` 2.1.0 client, not run against a live account).
 Not yet: persisting the attempt ledger in `CallStore`, an API route / n8n workflow for
 dispatch, `ai_voice_agent.*` webhook intake, Retell / Vapi / ElevenLabs / Bland providers,
 and mapping call outcomes onto the task (ROADMAP 14 item 3).
+
+### Leased hold on the e-mail step (`calls.hold`)
+
+A task never gates the sequence. A team can still opt in, per campaign, to hold the
+next e-mail while a call is due. The hold is a vendor-side pause with a **lease**: it ends
+when the lease runs out (default 2 days), even if nobody logs an outcome.
+
+```python
+planner = HoldPlanner(lease=timedelta(days=2), resume_delay_days=1, enabled_campaigns={"101"})
+hold, action = planner.on_task_open(task.task_id, SequenceRef("smartlead", "101", "5001"), now)
+build_request(action)  # {"method": "POST", "path": "/campaigns/101/leads/5001/pause", ...}
+hold, action = planner.on_outcome(hold, ref, "voicemail", later)  # resume, delay 1 day
+planner.expire(open_holds, now)  # lease over -> resume, no outcome needed
+planner.reconcile(vendor_paused_refs, holds_by_ref, now)  # resume / foreign / missing
+```
+
+- **Per vendor, from their CLIs (research R6 2026-12-13):**
+  - Smartlead pauses one lead in one campaign, resumes with `resume_lead_with_delay_days`,
+    and stops with the per-campaign unsubscribe. The global unsubscribe is 06's
+    suppression, not this.
+  - lemlist `/leads/pause|start/{id}` always gets `campaignId`. A meeting keeps the lead
+    paused there; not-interested is marked per campaign.
+  - Instantly has no per-lead pause, so a hold there is `none` with
+    `vendor_has_no_lead_pause`, and a stop is a campaign-lead `lt_interest_status`
+    (2 meeting, −1 not interested / DNC).
+- **Outcome decides the end:** `stop` hints (meeting, not interested, do-not-call) stop the
+  lead in that campaign, with or without a hold; `continue` hints resume a held lead. A task
+  cancelled by a stop fact ends the hold with **no** vendor call: the sequencer already
+  stopped the lead, and a resume would undo that.
+- **Reconcile never resumes what it does not own:**
+  - A vendor-paused lead whose hold is released, or held past its lease, is resumed.
+  - A paused lead with no hold record (someone paused it in the UI) is reported as
+    `foreign` and left alone.
+  - A hold the vendor does not show as paused is reported as `missing`.
+- Planning only: `build_request` returns method / path / query / body. Nothing is sent from
+  here, and holds are not yet persisted in `CallStore`.
 
 ### Persistence (`calls.store`)
 

@@ -3,6 +3,7 @@
 from calls.aircall import AircallQueueClient, apply_plan, basic_auth, sync_queues
 from calls.aircall_voice import AircallVoiceProvider
 from calls.dispositions import TagMap, apply_disposition, parse_aircall
+from calls.hold import Hold, HoldPlanner, SequenceRef
 from calls.phone import normalise_phone
 from calls.queue import PhoneMap, QueueEntry, QueuePlan, plan_queue_sync
 from calls.store import CallStore
@@ -16,7 +17,7 @@ from calls.tasks import (
 )
 from calls.voice import FakeVoiceProvider, VoiceDispatcher, VoiceProvider
 
-__version__ = "0.0.10"
+__version__ = "0.0.11"
 
 __all__ = [
     "AircallQueueClient",
@@ -25,10 +26,13 @@ __all__ = [
     "CallTask",
     "EngagementEvent",
     "FakeVoiceProvider",
+    "Hold",
+    "HoldPlanner",
     "Lead",
     "PhoneMap",
     "QueueEntry",
     "QueuePlan",
+    "SequenceRef",
     "TagMap",
     "TaskEngine",
     "TransitionError",
