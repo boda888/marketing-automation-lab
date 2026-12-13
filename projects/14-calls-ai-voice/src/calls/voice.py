@@ -145,8 +145,9 @@ def window_end(hours: CallingHours, phone: str, timezone: str | None, as_of: dat
 
 @dataclass
 class VoiceDispatcher:
-    """Gates, then one create per attempt key. `attempts` is the ledger (key -> attempt);
-    the caller persists it between runs."""
+    """Gates, then one create per attempt key. `attempts` is the in-memory ledger
+    (key -> attempt); `CallStore.dispatch_voice` persists it with a claim written before
+    every send."""
 
     provider: VoiceProvider
     agent_id: str
@@ -184,8 +185,16 @@ class VoiceDispatcher:
 
     # -- dispatch ----------------------------------------------------------------
     def dispatch(
-        self, task: CallTask, as_of: datetime, context: Mapping[str, str] | None = None
+        self,
+        task: CallTask,
+        as_of: datetime,
+        context: Mapping[str, str] | None = None,
+        *,
+        before_send: Callable[[VoiceAttempt], None] | None = None,
     ) -> VoiceDecision:
+        """`before_send(attempt)` runs right before each create request with the attempt as
+        it must be recorded if the process dies mid-request (`outcome_unknown`, `sends`
+        counted). If it raises, nothing is sent and the in-memory ledger is unchanged."""
         if as_of.tzinfo is None or as_of.utcoffset() is None:
             raise ValueError("as_of must be timezone-aware")
         key = attempt_key(task)
@@ -205,8 +214,7 @@ class VoiceDispatcher:
             context=dict(context or {}),
         )
         if existing is not None:
-            return self._resolve_unknown(existing, request, as_of)
-        result = self.provider.create_call(request)
+            return self._resolve_unknown(existing, request, as_of, before_send)
         attempt = VoiceAttempt(
             idempotency_key=key,
             task_id=task.task_id,
@@ -218,11 +226,17 @@ class VoiceDispatcher:
             updated_at=as_of,
             expires_at=gate,
         )
+        if before_send is not None:
+            before_send(replace(attempt))
         self.attempts[key] = attempt
-        return self._apply(attempt, result, as_of)
+        return self._apply(attempt, self.provider.create_call(request), as_of)
 
     def _resolve_unknown(
-        self, attempt: VoiceAttempt, request: VoiceCallRequest, as_of: datetime
+        self,
+        attempt: VoiceAttempt,
+        request: VoiceCallRequest,
+        as_of: datetime,
+        before_send: Callable[[VoiceAttempt], None] | None = None,
     ) -> VoiceDecision:
         if not self.provider.native_idempotency:
             try:
@@ -235,6 +249,13 @@ class VoiceDispatcher:
                 self._apply(attempt, found, as_of)
                 return VoiceDecision("adopted", attempt.task_id, attempt.state, attempt)
         # native key (a duplicate is refused by the provider) or looked up and not found
+        if before_send is not None:
+            before_send(
+                replace(
+                    attempt, sends=attempt.sends + 1, expires_at=request.expires_at,
+                    updated_at=as_of,
+                )
+            )  # fmt: skip
         attempt.sends += 1
         attempt.expires_at = request.expires_at
         return self._apply(attempt, self.provider.create_call(request), as_of)
@@ -263,17 +284,23 @@ class VoiceDispatcher:
     ) -> VoiceAttempt:
         """Move an attempt by a provider status. Final states never move back, so a late,
         out-of-order `IN_PROGRESS` after `COMPLETED` changes nothing."""
-        attempt = self.attempts[idempotency_key]
-        if call_id:
-            attempt.provider_call_id = call_id
-        state = PROVIDER_STATES.get(provider_status.casefold())
-        if state is None:
-            attempt.detail = f"unmapped provider status {provider_status!r}"
-        elif attempt.state not in FINAL_STATES:
-            attempt.state = state
-            attempt.provider_status = provider_status
-        attempt.updated_at = at
-        return attempt
+        return apply_status(self.attempts[idempotency_key], provider_status, at, call_id)
+
+
+def apply_status(
+    attempt: VoiceAttempt, provider_status: str, at: datetime, call_id: str | None = None
+) -> VoiceAttempt:
+    """Move one attempt by a provider status (webhook or poll); final states stick."""
+    if call_id:
+        attempt.provider_call_id = call_id
+    state = PROVIDER_STATES.get(provider_status.casefold())
+    if state is None:
+        attempt.detail = f"unmapped provider status {provider_status!r}"
+    elif attempt.state not in FINAL_STATES:
+        attempt.state = state
+        attempt.provider_status = provider_status
+    attempt.updated_at = at
+    return attempt
 
 
 @dataclass
@@ -326,6 +353,7 @@ __all__ = [
     "VoiceDecision",
     "VoiceDispatcher",
     "VoiceProvider",
+    "apply_status",
     "attempt_key",
     "window_end",
 ]

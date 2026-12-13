@@ -26,6 +26,12 @@ Use:
   window (they can no longer count towards a trigger); seen keys are kept, so a very late
   redelivery is still recognised.
 
+AI voice attempts (`dispatch_voice`) are written *before* the create request leaves, as
+`outcome_unknown` with a short claim lease, in their own committed transaction; the answer
+is written in a second one. A crash between the two leaves an `outcome_unknown` row, which
+the next dispatch resolves the safe way (native key re-send, lookup, or needs_review) instead
+of dialling blind. A live claim makes a second process answer `in_flight` without sending.
+
 The whole state is loaded per transaction. That is fine for thousands of leads; beyond that
 the engine needs per-lead loading, which it does not have yet.
 """
@@ -43,6 +49,14 @@ from typing import Any
 
 from calls.queue import MapRow, PhoneMap
 from calls.tasks import CallTask, EngagementEvent, TaskEngine, TriggerRules
+from calls.voice import VoiceAttempt, VoiceDecision, VoiceDispatcher, apply_status, attempt_key
+
+DEFAULT_CLAIM = timedelta(minutes=2)  # longer than any create-call timeout
+
+
+class ClaimLost(RuntimeError):
+    """Another process claimed this voice attempt first; nothing was sent."""
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS call_tasks (
@@ -80,6 +94,17 @@ CREATE TABLE IF NOT EXISTS phone_map (
     rep_id    TEXT NOT NULL,
     queued_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS voice_attempts (
+    idempotency_key TEXT PRIMARY KEY,
+    task_id         TEXT NOT NULL,
+    lead_id         TEXT NOT NULL,
+    state           TEXT NOT NULL,
+    sends           INTEGER NOT NULL,
+    claim_until     REAL,
+    doc             TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS voice_attempts_task ON voice_attempts (task_id);
+CREATE INDEX IF NOT EXISTS voice_attempts_state ON voice_attempts (state);
 CREATE TABLE IF NOT EXISTS processed_keys (
     key    TEXT PRIMARY KEY,
     result TEXT NOT NULL
@@ -136,6 +161,46 @@ def task_from_doc(doc: str) -> CallTask:
         closed_at=_dt(d["closed_at"]),
         history=[(datetime.fromisoformat(at), a, b, note) for at, a, b, note in d["history"]],
         timezone=d.get("timezone"),  # rows written before 0.0.8 have none
+    )
+
+
+def attempt_to_doc(attempt: VoiceAttempt) -> str:
+    return json.dumps(
+        {
+            "idempotency_key": attempt.idempotency_key,
+            "task_id": attempt.task_id,
+            "lead_id": attempt.lead_id,
+            "provider": attempt.provider,
+            "phone": attempt.phone,
+            "state": attempt.state,
+            "created_at": _iso(attempt.created_at),
+            "updated_at": _iso(attempt.updated_at),
+            "expires_at": _iso(attempt.expires_at),
+            "provider_call_id": attempt.provider_call_id,
+            "provider_status": attempt.provider_status,
+            "sends": attempt.sends,
+            "detail": attempt.detail,
+        },
+        sort_keys=True,
+    )
+
+
+def attempt_from_doc(doc: str) -> VoiceAttempt:
+    d = json.loads(doc)
+    return VoiceAttempt(
+        idempotency_key=d["idempotency_key"],
+        task_id=d["task_id"],
+        lead_id=d["lead_id"],
+        provider=d["provider"],
+        phone=d["phone"],
+        state=d["state"],
+        created_at=datetime.fromisoformat(d["created_at"]),
+        updated_at=datetime.fromisoformat(d["updated_at"]),
+        expires_at=datetime.fromisoformat(d["expires_at"]),
+        provider_call_id=d["provider_call_id"],
+        provider_status=d["provider_status"],
+        sends=d["sends"],
+        detail=d["detail"],
     )
 
 
@@ -334,3 +399,140 @@ class CallStore:
                     if before.get(phone) != r
                 ],
             )
+
+    # -- AI voice attempts -------------------------------------------------------------
+    @staticmethod
+    def _load_attempt(db: sqlite3.Connection, key: str) -> tuple[VoiceAttempt, float | None] | None:
+        row = db.execute(
+            "SELECT doc, claim_until FROM voice_attempts WHERE idempotency_key = ?", (key,)
+        ).fetchone()
+        return (attempt_from_doc(row[0]), row[1]) if row else None
+
+    @staticmethod
+    def _upsert_attempt(
+        db: sqlite3.Connection, attempt: VoiceAttempt, claim_until: float | None
+    ) -> None:
+        db.execute(
+            "INSERT INTO voice_attempts "
+            "(idempotency_key, task_id, lead_id, state, sends, claim_until, doc) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (idempotency_key) DO UPDATE SET "
+            "state = excluded.state, sends = excluded.sends, "
+            "claim_until = excluded.claim_until, doc = excluded.doc",
+            (attempt.idempotency_key, attempt.task_id, attempt.lead_id, attempt.state,
+             attempt.sends, claim_until, attempt_to_doc(attempt)),
+        )  # fmt: skip
+
+    def dispatch_voice(
+        self,
+        dispatcher: VoiceDispatcher,
+        task: CallTask,
+        as_of: datetime,
+        context: dict[str, str] | None = None,
+        *,
+        claim: timedelta = DEFAULT_CLAIM,
+    ) -> VoiceDecision:
+        """`dispatcher.dispatch` with the attempt ledger in SQLite.
+
+        1. The stored attempt for this task's key replaces whatever the dispatcher holds in
+           memory (the database is the ledger). A live claim -> `in_flight`, nothing sent.
+        2. Right before each create request the attempt is committed as `outcome_unknown`
+           with `sends` counted and a claim until `as_of + claim` — compare-and-set on the
+           stored `sends`, so of two processes only one sends; the other gets `in_flight`.
+        3. The answer (created / rejected / outcome_unknown / adopted / needs_review) is
+           committed and the claim cleared. If the process dies in between, the row stays
+           `outcome_unknown` and the next dispatch after the claim expires resolves it
+           without a blind redial.
+        """
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
+        if claim <= timedelta(0):
+            raise ValueError("claim must be positive")
+        key = attempt_key(task)
+        now = as_of.timestamp()
+        with self._write() as db:
+            stored = self._load_attempt(db, key)
+        if stored is None:
+            dispatcher.attempts.pop(key, None)
+            before_doc = None
+        else:
+            attempt, claim_until = stored
+            if claim_until is not None and claim_until > now:
+                return VoiceDecision("in_flight", task.task_id, "send claimed elsewhere", attempt)
+            dispatcher.attempts[key] = attempt
+            before_doc = attempt_to_doc(attempt)
+        stored_sends = stored[0].sends if stored else 0
+        until = (as_of + claim).timestamp()
+
+        def claim_send(pending: VoiceAttempt) -> None:
+            with self._write() as db:
+                if stored is None:
+                    cur = db.execute(
+                        "INSERT OR IGNORE INTO voice_attempts "
+                        "(idempotency_key, task_id, lead_id, state, sends, claim_until, doc) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (key, pending.task_id, pending.lead_id, pending.state, pending.sends,
+                         until, attempt_to_doc(pending)),
+                    )  # fmt: skip
+                else:
+                    cur = db.execute(
+                        "UPDATE voice_attempts SET state = ?, sends = ?, claim_until = ?, "
+                        "doc = ? WHERE idempotency_key = ? AND sends = ? "
+                        "AND (claim_until IS NULL OR claim_until <= ?)",
+                        (pending.state, pending.sends, until, attempt_to_doc(pending), key,
+                         stored_sends, now),
+                    )  # fmt: skip
+                if cur.rowcount != 1:
+                    raise ClaimLost(key)
+
+        try:
+            decision = dispatcher.dispatch(task, as_of, context, before_send=claim_send)
+        except ClaimLost:
+            with self._write() as db:
+                current = self._load_attempt(db, key)
+            return VoiceDecision(
+                "in_flight", task.task_id, "send claimed elsewhere", current[0] if current else None
+            )
+        attempt = decision.attempt
+        doc = attempt_to_doc(attempt) if attempt is not None else before_doc
+        if attempt is None or attempt.idempotency_key != key or doc == before_doc:
+            return decision
+        # compare-and-set again: after our own send the row must still carry our claim;
+        # without a send (adopted / needs_review) nobody may have claimed it meanwhile
+        claimed = attempt.sends != stored_sends
+        with self._write() as db:
+            cur = db.execute(
+                "UPDATE voice_attempts SET state = ?, sends = ?, claim_until = NULL, doc = ? "
+                "WHERE idempotency_key = ? AND sends = ? AND "
+                + ("claim_until = ?" if claimed else "(claim_until IS NULL OR claim_until <= ?)"),
+                (attempt.state, attempt.sends, doc, key, attempt.sends, until if claimed else now),
+            )
+        if cur.rowcount != 1:
+            moved = "ledger moved on elsewhere"
+            return VoiceDecision(decision.action, task.task_id, moved, attempt)
+        return decision
+
+    def record_voice_status(
+        self, idempotency_key: str, provider_status: str, at: datetime, call_id: str | None = None
+    ) -> VoiceAttempt:
+        """Apply a provider status (webhook / poll) to the stored attempt in one transaction.
+        Raises `KeyError` for a key the lab never dispatched. The claim is left as is."""
+        with self._write() as db:
+            stored = self._load_attempt(db, idempotency_key)
+            if stored is None:
+                raise KeyError(idempotency_key)
+            attempt, claim_until = stored
+            apply_status(attempt, provider_status, at, call_id)
+            self._upsert_attempt(db, attempt, claim_until)
+            return attempt
+
+    def voice_attempts(self, state: str | None = None) -> list[VoiceAttempt]:
+        """Read-only list (e.g. every `outcome_unknown` for a person to check)."""
+        with self._write() as db:
+            if state is None:
+                rows = db.execute("SELECT doc FROM voice_attempts ORDER BY idempotency_key")
+            else:
+                rows = db.execute(
+                    "SELECT doc FROM voice_attempts WHERE state = ? ORDER BY idempotency_key",
+                    (state,),
+                )
+            return [attempt_from_doc(doc) for (doc,) in rows]

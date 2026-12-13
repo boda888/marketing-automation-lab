@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.11** (2026-12-13) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.12** (2026-12-13) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -14,7 +14,8 @@ stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
 n8n schedule workflow ([`n8n/queue-sync-tick.json`](n8n/queue-sync-tick.json)) for it;
 tests against a fake Aircall in memory and over real HTTP on 127.0.0.1; and an AI
 voice-agent dispatch interface (gates before create, the lab's own idempotency key, async
-create states) with a fake provider and an Aircall AI Voice Agent provider.
+create states) with a fake provider and an Aircall AI Voice Agent provider, its attempt
+ledger persisted in the store with a claim committed before every create request.
 
 ## What exists
 
@@ -156,8 +157,28 @@ from the `aircall-api` 2.1.0 client, not run against a live account).
   `LookupUnsupported`; `ai_voice_agent.*` webhooks carry `call_id` + the external number,
   so a call joins back through the number.
 
-Not yet: persisting the attempt ledger in `CallStore`, an API route / n8n workflow for
-dispatch, `ai_voice_agent.*` webhook intake, Retell / Vapi / ElevenLabs / Bland providers,
+**Persisted ledger** (`CallStore.dispatch_voice`, 0.0.12): the in-memory `d.attempts` is
+lost on a restart, and a restart between "request sent" and "answer stored" is exactly when
+a blind redial happens. So the store wraps `dispatch`:
+
+```python
+decision = store.dispatch_voice(d, task, now, {"first_name": "Ada"})
+store.record_voice_status(decision.attempt.idempotency_key, "COMPLETED", later)
+store.voice_attempts("outcome_unknown")  # what a person has to check
+```
+
+- the stored attempt for the task's key replaces whatever the dispatcher holds in memory;
+- right before each create request the attempt is committed as `outcome_unknown`, `sends`
+  counted, with a claim lease (default 2 min, longer than any create timeout) — a
+  compare-and-set on the stored `sends`, so of two processes only one sends and the other
+  answers `in_flight` / `send claimed elsewhere`;
+- the answer is committed in a second transaction (again compare-and-set), claim cleared;
+- a crash in between leaves `outcome_unknown`: after the lease the next dispatch re-sends
+  only with a native key, looks the call up when it can, and otherwise reports
+  `needs_review` — the number is never rung twice (tests crash the process mid-request);
+- held / skipped dispatches write no row; final states never move back on a late status.
+
+Not yet: an API route / n8n workflow for dispatch, `ai_voice_agent.*` webhook intake, Retell / Vapi / ElevenLabs / Bland providers,
 and mapping call outcomes onto the task (ROADMAP 14 item 3).
 
 ### Leased hold on the e-mail step (`calls.hold`)
@@ -393,5 +414,7 @@ pytest -q
   n8n workflow is checked for structure and its IF rules are fed the route's real answers,
   but it was not imported into a running n8n. A tick still running when n8n's 240 s
   timeout hits keeps going in the service; the next one gets 409.
+- The voice claim lease is wall-clock time from `as_of`; hosts with skewed clocks sharing
+  one database could shorten it. SQLite only, like the rest of the store.
 - Consent / calling-hours rules and the AI voice path (async create, idempotency key,
   webhooks, outcome vocabulary) are the next ROADMAP items, not built yet.
