@@ -36,7 +36,7 @@ from __future__ import annotations
 import base64
 import email.utils
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -336,11 +336,17 @@ def sync_queues(
     *,
     chunk_size: int = 50,
     hours: CallingHours | None = None,
+    voice_reps: Collection[str] = (),
 ) -> SyncReport:
     """One schedule tick: release due callbacks, read queues, plan, apply, commit.
 
     `user_ids` maps every rep id the lab uses to the rep's Aircall user id. Open tasks of a
-    rep without one, or whose queue read failed, are not added anywhere this tick."""
+    rep without one, or whose queue read failed, are not added anywhere this tick.
+    `voice_reps` own tasks an AI voice agent rings (`calls.voice_batch`): they have no
+    dialer queue by design, so they are neither read nor reported as unread, and their
+    tasks are never added to a queue (a human entry of a task moved to them is removed)."""
+    if set(voice_reps) & set(user_ids):
+        raise ValueError("a voice rep cannot also have a dialer queue")
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     with store.engine() as engine:
@@ -352,7 +358,7 @@ def sync_queues(
     queues: dict[str, list[QueueEntry]] = {}
     unread: dict[str, str] = {}
     try:
-        for rep in sorted(reps):
+        for rep in sorted(reps - set(voice_reps)):
             user = user_ids.get(rep)
             if user is None:
                 unread[rep] = "no Aircall user id for rep"
@@ -363,10 +369,11 @@ def sync_queues(
             else:
                 queues[rep] = entries
     except RateLimited as exc:
-        for rep in sorted(reps):
+        for rep in sorted(reps - set(voice_reps)):
             if rep not in queues:
                 unread.setdefault(rep, f"rate limited for {exc.wait_seconds:.0f} s")
-    plan = _without_reps(plan_queue_sync(tasks, queues, phone_map, as_of, hours), unread)
+    plan = plan_queue_sync(tasks, queues, phone_map, as_of, hours)
+    plan = _without_reps(plan, set(unread) | set(voice_reps))
     applied = apply_plan(client, plan, user_ids, chunk_size=chunk_size)
     written, rejected = commit_rows(store, applied.commit_rows)
     return SyncReport(released, unread, plan, applied, written, rejected)

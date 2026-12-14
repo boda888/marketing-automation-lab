@@ -17,6 +17,8 @@ Environment:
 - `CALLS_CALLING_HOURS` — e.g. `mon-fri 09:00-18:00` in each lead's local time
   (`calls.hours`): numbers are queued only inside it; leads outside it or with an unknown
   zone are reported in `held` and their lab entries removed. Unset = no gate;
+- `CALLS_VOICE_REP` — the pseudo-rep whose tasks an AI voice agent rings (`calls.voice_batch`):
+  no user id, never read or queued, not reported as unread;
 - `CALLS_AIRCALL_BASE_URL` — only for tests against a local server (default the public API).
 
 Prints one JSON report on stdout. Exit codes: `0` the tick did everything it planned; `1` it
@@ -66,6 +68,7 @@ class SyncConfig:
     timeout: float = 30.0
     base_url: str = BASE_URL
     hours: CallingHours | None = None
+    voice_rep: str | None = None  # pseudo-rep of AI-voice tasks: no queue, never queued
 
     def __repr__(self) -> str:  # never print the credentials
         return f"SyncConfig(db_path={self.db_path!r}, user_ids={self.user_ids!r})"
@@ -129,6 +132,10 @@ def config_from_env(env: Mapping[str, str]) -> SyncConfig:
     local = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
     if not (parsed.scheme == "https" and parsed.hostname) and not local:
         raise ConfigError("CALLS_AIRCALL_BASE_URL must be https (plain http only on localhost)")
+    user_ids = parse_user_map(env.get("CALLS_AIRCALL_USER_MAP", ""))
+    voice_rep = get("CALLS_VOICE_REP") or None
+    if voice_rep in user_ids:
+        raise ConfigError("CALLS_VOICE_REP must not have an Aircall user id (it has no queue)")
     hours = None
     if get("CALLS_CALLING_HOURS"):
         try:
@@ -139,9 +146,10 @@ def config_from_env(env: Mapping[str, str]) -> SyncConfig:
         hours=hours,
         db_path=get("CALLS_DB_PATH") or "calls.db",
         authorization=authorization,
-        user_ids=parse_user_map(env.get("CALLS_AIRCALL_USER_MAP", "")),
+        user_ids=user_ids,
         timeout=timeout,
         base_url=base_url,
+        voice_rep=voice_rep,
     )
 
 
@@ -214,7 +222,13 @@ def run_tick(
     )
     with TickLock(store.path):
         rep = sync_queues(
-            store, client, config.user_ids, as_of, chunk_size=chunk_size, hours=config.hours
+            store,
+            client,
+            config.user_ids,
+            as_of,
+            chunk_size=chunk_size,
+            hours=config.hours,
+            voice_reps=(config.voice_rep,) if config.voice_rep else (),
         )
     return report_to_dict(rep, as_of)
 

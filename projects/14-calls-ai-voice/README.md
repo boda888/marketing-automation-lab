@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.12** (2026-12-13) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.13** (2026-12-14) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -15,7 +15,8 @@ n8n schedule workflow ([`n8n/queue-sync-tick.json`](n8n/queue-sync-tick.json)) f
 tests against a fake Aircall in memory and over real HTTP on 127.0.0.1; and an AI
 voice-agent dispatch interface (gates before create, the lab's own idempotency key, async
 create states) with a fake provider and an Aircall AI Voice Agent provider, its attempt
-ledger persisted in the store with a claim committed before every create request.
+ledger persisted in the store with a claim committed before every create request, and an
+authenticated `POST /v1/calls/voice/dispatch` tick over the voice rep's tasks.
 
 ## What exists
 
@@ -178,8 +179,37 @@ store.voice_attempts("outcome_unknown")  # what a person has to check
   `needs_review` — the number is never rung twice (tests crash the process mid-request);
 - held / skipped dispatches write no row; final states never move back on a late status.
 
-Not yet: an API route / n8n workflow for dispatch, `ai_voice_agent.*` webhook intake, Retell / Vapi / ElevenLabs / Bland providers,
-and mapping call outcomes onto the task (ROADMAP 14 item 3).
+**Dispatch tick** (`calls.voice_batch.dispatch_due`, `POST /v1/calls/voice/dispatch`,
+0.0.13): which tasks an AI agent rings is explicit. A task goes to the agent only when its
+owner is the **voice rep** (`CALLS_VOICE_REP`, e.g. `ai-voice`), a pseudo-rep with no
+Aircall user id. The queue sync skips that rep on purpose: it does not read it, does not
+report it as unread and never queues its tasks. So a lead is in a human rep's Power Dialer
+or rung by the agent, never both. Moving a task between the two is
+`/v1/calls/tasks/{id}/reassign`; the human queue entry is removed on the next sync tick.
+Per tick:
+
+- due callbacks are released (new attempt number -> new key);
+- tasks whose attempt already has a provider answer are counted as `waiting` and do not
+  use up `limit`, so calls waiting for an outcome cannot starve new ones;
+- the rest go oldest first, up to `limit` (default 50, max 500), through
+  `CallStore.dispatch_voice`. Each task and its lead's stop state are re-read from the store
+  first, so an unsubscribe landing mid-tick stops the next create;
+- per-lead agent variables come in the body as `contexts: {lead_id: {...}}`;
+- a provider exception stops the tick (the claim already says `outcome_unknown`).
+
+The report has one decision per task, counts by action, `waiting`, `remaining`, `stopped`
+and every `outcome_unknown` attempt in the ledger. `ok` is false whenever a person should
+look. Env: `CALLS_VOICE_AGENT_ID` + `CALLS_VOICE_REP`, with the queue sync's Aircall
+credentials. A voice rep that also has an Aircall user id is refused at start-up.
+
+```bash
+curl -X POST localhost:8000/v1/calls/voice/dispatch -H "Authorization: Bearer $CALLS_API_TOKEN" \
+     -H 'Content-Type: application/json' -d '{"limit": 20, "contexts": {"lead-1": {"first_name": "Ada"}}}'
+```
+
+Not yet: an n8n schedule for the dispatch tick, `ai_voice_agent.*` webhook intake,
+Retell / Vapi / ElevenLabs / Bland providers, and mapping call outcomes onto the task
+(ROADMAP 14 item 3). The dispatch tick was never run against a live Aircall account.
 
 ### Leased hold on the e-mail step (`calls.hold`)
 

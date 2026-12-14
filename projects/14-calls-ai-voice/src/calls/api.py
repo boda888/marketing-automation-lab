@@ -16,6 +16,8 @@
 ``POST /v1/calls/queue/sync``               {as_of?} -> one Aircall Power Dialer tick (read ->
                                             plan -> apply -> commit) as `calls-sync-queues`
                                             runs it; 409 while another tick runs
+``POST /v1/calls/voice/dispatch``         {as_of?, limit?, contexts?} -> one AI-voice tick over the
+                                            voice rep's CALL tasks (`calls.voice_batch`)
 ``POST /v1/calls/aircall/webhook``          Aircall `call.tagged` / `call.ended` -> outcome
                                             (body `token`, not the bearer token)
 ``GET  /healthz``
@@ -27,7 +29,7 @@ Status codes, chosen for n8n's HTTP Request node:
 - 404 unknown task; 409 a state change the task does not allow (e.g. an outcome on a
   cancelled task — the lead unsubscribed while the rep was dialling), or a queue-sync tick
   while another one holds the tick lock (nothing was read or called);
-- 503 the queue sync or the Aircall intake is not configured; 422 a request that
+- 503 the queue sync, the voice dispatch or the Aircall intake is not configured; 422 a request that
   cannot be processed as sent (unknown outcome, naive time, callback in the past);
 - 401 missing or wrong bearer token.
 
@@ -44,6 +46,7 @@ import hmac
 import json
 import os
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -51,7 +54,8 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .aircall import Transport
+from .aircall import AircallQueueClient, Transport
+from .aircall_voice import AircallVoiceProvider
 from .cli import ConfigError, SyncConfig, config_from_env, run_tick
 from .dispositions import PayloadError, TagMap, apply_disposition, parse_aircall, verify_token
 from .hours import CallingHours
@@ -59,6 +63,9 @@ from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
 from .store import CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
 from .ticklock import TickBusy
+from .transport import UrllibTransport
+from .voice import VoiceDispatcher
+from .voice_batch import DEFAULT_LIMIT, MAX_LIMIT, dispatch_due
 
 MAX_ITEMS = 1_000
 MAX_QUEUE_ENTRIES = 5_000
@@ -133,6 +140,12 @@ class SyncRequest(BaseModel):
     as_of: datetime | None = None  # default: the server's clock, not the caller's
 
 
+class VoiceDispatchRequest(BaseModel):
+    as_of: datetime | None = None  # default: the server's clock
+    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+    contexts: dict[str, dict[str, str]] = Field(default_factory=dict, max_length=MAX_ITEMS)
+
+
 class CommitRequest(BaseModel):
     rows: list[MapRowIn] = Field(max_length=MAX_ITEMS)
 
@@ -184,9 +197,18 @@ def create_app(
     sync_transport: Transport | None = None,
     rep_users: Mapping[str, int] | None = None,
     calling_hours: CallingHours | None = None,
+    voice: VoiceDispatcher | None = None,
+    voice_rep: str | None = None,
 ) -> FastAPI:
     if sync is not None and store.path == ":memory:":
         raise ValueError("the queue-sync route needs a database file for its tick lock")
+    if (voice is None) != (not voice_rep):
+        raise ValueError("voice dispatch needs both a dispatcher and a voice_rep")
+    if voice_rep and sync is not None:
+        if voice_rep in sync.user_ids:
+            # the queue sync would put the same tasks in a human dialer queue: rung twice
+            raise ValueError(f"voice_rep {voice_rep!r} has an Aircall user id in the queue sync")
+        sync = replace(sync, voice_rep=voice_rep)  # the sync tick skips the voice rep
     app = FastAPI(title="14 calls", version=__version__)
     if rep_users is None and sync is not None:
         rep_users = sync.user_ids  # the queue sync's map also checks who tagged the call
@@ -346,6 +368,18 @@ def create_app(
         except TickBusy as exc:
             raise HTTPException(409, str(exc)) from None
 
+    @app.post("/v1/calls/voice/dispatch", dependencies=auth)
+    def voice_dispatch(req: Annotated[VoiceDispatchRequest | None, Body()] = None) -> dict:
+        """The scheduled AI-voice tick. 200 with the report whenever the tick ran; `ok:
+        false` means a person should look (outcome_unknown, needs_review, rejected, a
+        stopped tick) — re-running it never redials blind. Plain `def`: worker thread."""
+        if voice is None or not voice_rep:
+            raise HTTPException(503, "voice dispatch is not configured (CALLS_VOICE_AGENT_ID)")
+        req = req or VoiceDispatchRequest()
+        as_of = req.as_of or datetime.now(UTC)
+        _aware(as_of, "as_of")
+        return dispatch_due(store, voice, voice_rep, as_of, limit=req.limit, contexts=req.contexts)
+
     @app.post("/v1/calls/aircall/webhook")
     def aircall_webhook(payload: Annotated[dict[str, Any], Body()]) -> dict:
         """Aircall cannot send a bearer header: it puts the webhook token in the body.
@@ -397,6 +431,24 @@ def app_from_env() -> FastAPI:
             sync = config_from_env(os.environ)
         except ConfigError as exc:
             raise RuntimeError(f"queue sync misconfigured: {exc}") from None
+    voice, voice_rep = None, None
+    agent_id = os.environ.get("CALLS_VOICE_AGENT_ID", "").strip()
+    if agent_id:
+        voice_rep = os.environ.get("CALLS_VOICE_REP", "").strip()
+        if not voice_rep:
+            raise RuntimeError("CALLS_VOICE_REP (pseudo-rep owning AI-voice tasks) is required")
+        if sync is None:
+            raise RuntimeError("AI voice uses the queue sync's Aircall credentials; set them too")
+        client = AircallQueueClient(
+            UrllibTransport(timeout=sync.timeout), sync.authorization, base_url=sync.base_url
+        )
+        voice = VoiceDispatcher(AircallVoiceProvider(client), agent_id, hours=sync.hours)
     return create_app(
-        CallStore(path), api_token=token, aircall_token=aircall_token, tag_map=tag_map, sync=sync
+        CallStore(path),
+        api_token=token,
+        aircall_token=aircall_token,
+        tag_map=tag_map,
+        sync=sync,
+        voice=voice,
+        voice_rep=voice_rep,
     )
