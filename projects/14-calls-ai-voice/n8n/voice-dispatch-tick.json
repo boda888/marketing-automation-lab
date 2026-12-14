@@ -1,0 +1,317 @@
+{
+  "name": "14 calls: AI voice dispatch tick",
+  "nodes": [
+    {
+      "id": "b8d4f3e2-0014-4c7a-8b21-000000000001",
+      "name": "Every 10 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "notes": "Around the clock: outside each lead's calling window the service holds the task (CALLS_CALLING_HOURS), so the schedule needs no hours of its own. The tick time is the service's clock."
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-8b21-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "as-calls_url",
+              "name": "calls_url",
+              "value": "http://calls:8014",
+              "type": "string"
+            },
+            {
+              "id": "as-reliability_url",
+              "name": "reliability_url",
+              "value": "http://reliability:8009",
+              "type": "string"
+            },
+            {
+              "id": "as-alert_url",
+              "name": "alert_url",
+              "value": "https://alerts.ops.example/hooks/n8n",
+              "type": "string"
+            },
+            {
+              "id": "as-limit",
+              "name": "limit",
+              "value": 10,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-8b21-000000000003",
+      "name": "Dispatch AI voice calls (POST /v1/calls/voice/dispatch)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.calls_url }}/v1/calls/voice/dispatch",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ limit: $('Config').first().json.limit }) }}",
+        "options": {
+          "timeout": 240000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "notes": "Header Auth credential: Authorization = Bearer <CALLS_API_TOKEN>. No retry, ever: a create whose answer was lost is outcome_unknown in the service's ledger and is resolved there (native key re-send, lookup or needs_review), never by n8n re-posting. If this call times out, the service still finishes the tick; a tick started meanwhile finds the claims and answers in_flight for those tasks. Keep limit x the Aircall timeout under the 240 s timeout. Agent variables (first name, company) go in the body as contexts: {lead_id: {...}} - add a CRM lookup before this node if the agent's first message uses any."
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-8b21-000000000004",
+      "name": "Tick ran?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "status-200",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-8b21-000000000005",
+      "name": "Tick clean?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ok-true",
+              "leftValue": "={{ $json.body.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-8b21-000000000006",
+      "name": "Alert: AI voice dispatch needs a look",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.alert_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'AI voice dispatch needs a look: calls with an unknown outcome, needs_review, rejected creates or a stopped tick. Nothing is redialled blind; the report with the attempts is in n8n execution ' + $execution.id, counts: $json.body.counts, outcome_unknown: $json.body.outcome_unknown.count, remaining: $json.body.remaining, stopped: $json.body.stopped !== null }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Counts only: decisions and attempts carry lead ids and phone numbers, which stay in the execution log. The stopped reason is reduced to a flag because a provider error text may echo a number. Continues on error so the heartbeat still pings."
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-8b21-000000000007",
+      "name": "Heartbeat ok (POST /v1/watchdog/checks/calls-voice-dispatch/ping)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.reliability_url }}/v1/watchdog/checks/calls-voice-dispatch/ping",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ signal: 'ok', execution: $execution.id }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "notes": "Only after a tick that ran (clean or not). Configure once in 09: PUT /v1/watchdog/checks/calls-voice-dispatch {period_seconds: 600, grace_seconds: 1200}."
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-8b21-000000000008",
+      "name": "Stop: voice dispatch refused",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        880,
+        360
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'calls voice dispatch refused: HTTP ' + $json.statusCode + ' ' + JSON.stringify($json.body) }}"
+      },
+      "notes": "401 / 422 / 503 (CALLS_VOICE_AGENT_ID not set) / 5xx or the service unreachable: a configuration fault. The Error Workflow (09 error-alert) alerts; no ping, so the watchdog also notices."
+    }
+  ],
+  "connections": {
+    "Every 10 minutes": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Dispatch AI voice calls (POST /v1/calls/voice/dispatch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch AI voice calls (POST /v1/calls/voice/dispatch)": {
+      "main": [
+        [
+          {
+            "node": "Tick ran?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tick ran?": {
+      "main": [
+        [
+          {
+            "node": "Tick clean?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: voice dispatch refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tick clean?": {
+      "main": [
+        [
+          {
+            "node": "Heartbeat ok (POST /v1/watchdog/checks/calls-voice-dispatch/ping)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert: AI voice dispatch needs a look",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert: AI voice dispatch needs a look": {
+      "main": [
+        [
+          {
+            "node": "Heartbeat ok (POST /v1/watchdog/checks/calls-voice-dispatch/ping)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "errorWorkflow": "REPLACE_error_alert_workflow_id",
+    "saveDataErrorExecution": "all"
+  },
+  "pinData": {}
+}

@@ -207,7 +207,15 @@ curl -X POST localhost:8000/v1/calls/voice/dispatch -H "Authorization: Bearer $C
      -H 'Content-Type: application/json' -d '{"limit": 20, "contexts": {"lead-1": {"first_name": "Ada"}}}'
 ```
 
-Not yet: an n8n schedule for the dispatch tick, `ai_voice_agent.*` webhook intake,
+n8n: [`n8n/voice-dispatch-tick.json`](n8n/voice-dispatch-tick.json) posts the tick every
+10 minutes with `limit` from its Config node. The HTTP node never retries, because a lost
+create is resolved by the ledger and not by a re-post. A 200 with `ok: false` sends a
+counts-only alert (no lead ids or numbers; the stop reason is reduced to a flag). Any
+other status goes to Stop and Error. A tick that ran pings 09's watchdog check
+`calls-voice-dispatch`. Tested by structure, and the IF rules are fed real route answers;
+the workflow was never imported into a running n8n.
+
+Not yet: `ai_voice_agent.*` webhook intake,
 Retell / Vapi / ElevenLabs / Bland providers, and mapping call outcomes onto the task
 (ROADMAP 14 item 3). The dispatch tick was never run against a live Aircall account.
 
