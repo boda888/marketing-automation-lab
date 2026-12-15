@@ -121,6 +121,9 @@ can apply, a catalogue row, or a lab roadmap item.
 - [x] Claude skills / agents for research, first lines and reply drafting: guardrails, review steps, eval practice → [note](notes/2026-11-21-R8-outbound-skills-guardrails-evals.md) (Anthropic skill docs + a community cold-email skill; prose guardrails, LLM-judged evals without prospect data)
 - [ ] Score a community cold-email skill (or the lab's 05 prompts) against a no-signal / stale-signal / injected-text set with a live model — how often does it invent a hook?
 - [x] Agent-run workflows vs n8n: when each is the right tool → [note](notes/2026-12-05-R8-agent-vs-n8n-mcp-execution.md) (n8n 3.4.3 MCP Client node + Server Trigger queue-mode timeout from source; Claude API MCP connector docs: tools only, allow-lists, pinned tool list)
+- [x] Long-running tools over MCP: does the protocol give a handle instead of a blocking call (Tasks), and which clients use it → [note](notes/2026-12-15-R8-mcp-tasks-stateless-spec-long-jobs.md) (Tasks experimental in 2025-11-25, moved to the `io.modelcontextprotocol/tasks` extension in the stateless 2026-07-28 revision; n8n 3.5.8 and the Claude API connector support neither — job handle as a plain tool result stays the portable pattern)
+- [ ] When n8n's MCP nodes move past `@modelcontextprotocol/sdk` 1.32.x: do they declare the tasks extension / elicitation on 2026-07-28, and does the Claude API connector add Tasks or MRTR input requests? (re-check npm + the connector page)
+- [ ] Which vendor GTM MCP servers (HubSpot, Clay, Apollo, HeyReach, Airtable) already answer on 2026-07-28 (`server/discover`) and mark any tool `taskSupport: required`?
 - [ ] Confirm on a live n8n (docker, queue mode) that an MCP Server Trigger tool call past 120 s returns `Worker tool execution timeout` while the worker execution still completes, and what a v1 vs v1.1 MCP Client node outputs for an `isError` result
 
 ## R9 · Orchestration & reliability
