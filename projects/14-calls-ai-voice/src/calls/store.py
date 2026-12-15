@@ -61,6 +61,7 @@ from calls.voice import (
     attempt_key,
     resolve_unknown,
 )
+from calls.voice_intake import EndReasonMap, VoiceCallEvent, apply_voice_event, match_attempt
 
 DEFAULT_CLAIM = timedelta(minutes=2)  # longer than any create-call timeout
 
@@ -176,7 +177,11 @@ def task_from_doc(doc: str) -> CallTask:
 
 
 def attempt_to_doc(attempt: VoiceAttempt) -> str:
-    extra = {"confirmed_absent": True} if attempt.confirmed_absent else {}
+    extra: dict = {"confirmed_absent": True} if attempt.confirmed_absent else {}
+    if attempt.call_id is not None:
+        extra["call_id"] = attempt.call_id
+    if attempt.end_reason is not None:
+        extra["end_reason"] = attempt.end_reason
     return json.dumps(
         {
             **extra,
@@ -215,6 +220,8 @@ def attempt_from_doc(doc: str) -> VoiceAttempt:
         sends=d["sends"],
         detail=d["detail"],
         confirmed_absent=d.get("confirmed_absent", False),
+        call_id=d.get("call_id"),
+        end_reason=d.get("end_reason"),
     )
 
 
@@ -597,3 +604,55 @@ class CallStore:
             resolve_unknown(attempt, resolution, at, note, call_id, provider_status)
             self._upsert_attempt(db, attempt, None)
             return attempt
+
+    def apply_voice_webhook(
+        self,
+        event: VoiceCallEvent,
+        provider: str,
+        voice_rep: str,
+        end_map: EndReasonMap | None,
+        at: datetime,
+    ) -> tuple[bool, dict[str, Any]]:
+        """One `ai_voice_agent.*` webhook in one transaction: dedupe on the event key, match
+        the attempt (`calls.voice_intake.match_attempt`), move it and its task, store the
+        result. Returns `(False, stored result)` for a redelivery. A matched attempt whose
+        send is claimed after `at` gives `(True, {"action": "claimed"})` and writes nothing,
+        not even the key, so a redelivery is processed once the dispatch has committed."""
+        with self._write() as db:
+            row = db.execute(
+                "SELECT result FROM processed_keys WHERE key = ?", (event.key,)
+            ).fetchone()
+            if row:
+                return False, json.loads(row[0])
+            rows = {
+                attempt.idempotency_key: (attempt, doc, claim)
+                for doc, claim in db.execute("SELECT doc, claim_until FROM voice_attempts")
+                for attempt in (attempt_from_doc(doc),)
+            }
+            attempt, why = match_attempt(event, (r[0] for r in rows.values()), provider)
+            if attempt is None:
+                result: dict[str, Any] = {"call_id": event.call_id, "event": event.event}
+                result["action"] = "needs_review" if why == "ambiguous" else "unmatched"
+                if why == "ambiguous":
+                    result["reason"] = "several open attempts for this number"
+            else:
+                _, doc, claim = rows[attempt.idempotency_key]
+                if claim is not None and claim > at.timestamp():
+                    return True, {
+                        "call_id": event.call_id,
+                        "event": event.event,
+                        "action": "claimed",
+                        "idempotency_key": attempt.idempotency_key,
+                    }
+                engine, snapshot = self._load_engine(db)
+                seen_before = set(engine._seen)
+                stopped_before = dict(engine._stopped)
+                result = apply_voice_event(event, attempt, engine, voice_rep, end_map)
+                self._save_engine(db, engine, snapshot, seen_before, stopped_before)
+                if attempt_to_doc(attempt) != doc:
+                    self._upsert_attempt(db, attempt, claim)
+            db.execute(
+                "INSERT INTO processed_keys (key, result) VALUES (?, ?)",
+                (event.key, json.dumps(result, sort_keys=True)),
+            )
+            return True, result

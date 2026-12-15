@@ -157,7 +157,7 @@ from the `aircall-api` 2.1.0 client, not run against a live account).
   before anything is sent (Aircall requires the key for datetime values).
 - No read-back endpoint for an outbound request exists in the client, so `lookup` raises
   `LookupUnsupported`; `ai_voice_agent.*` webhooks carry `call_id` + the external number,
-  so a call joins back through the number.
+  so a call joins back through the number (see AI-voice webhooks below).
 
 **Persisted ledger** (`CallStore.dispatch_voice`, 0.0.12): the in-memory `d.attempts` is
 lost on a restart, and a restart between "request sent" and "answer stored" is exactly when
@@ -241,9 +241,37 @@ curl -X POST localhost:8000/v1/calls/voice/attempts/vc_.../resolve -H "Authoriza
   409 when the attempt already has an answer or a send is claimed (the server's clock
   decides, not the caller's), 422 for a resolution that makes no sense.
 
-Not yet: `ai_voice_agent.*` webhook intake,
-Retell / Vapi / ElevenLabs / Bland providers, and mapping call outcomes onto the task
-(ROADMAP 14 item 3). The dispatch tick was never run against a live Aircall account.
+**AI-voice webhooks** (`calls.voice_intake`, 0.0.15): subscribe the same Aircall webhook
+to `ai_voice_agent.started` + `ai_voice_agent.ended`; they reach
+`POST /v1/calls/aircall/webhook` with the same body `token` check as dispositions.
+
+- Join: an attempt already holding the event's `call_id`, else the **one** open attempt
+  (queued / in_progress / outcome_unknown, no call id yet) for `external_caller_number`
+  whose lifetime covers the call's `started_at` (±5 min). None -> `unmatched`; two or more
+  -> `needs_review`, never a guess. Another agent's call (e.g. an inbound agent) ->
+  `ignored`; `escalated` / `summary` events -> `ignored` for now.
+- `started` -> attempt `in_progress` with `call_id`; it also adopts an `outcome_unknown`
+  attempt (the webhook proves the call exists). `ended` -> attempt `completed` with
+  `end_reason`, and the task outcome from `CALLS_VOICE_END_REASON_MAP` (JSON
+  `call_end_reason` -> an outcome or `callback`, e.g. `{"answered": "connected",
+  "disconnected": "callback"}`; callbacks wait `CALLS_CALLBACK_AFTER_HOURS`). No map, an
+  unmapped or a missing reason -> `needs_review`: the task stays open for a person and the
+  tick does not redial it (its attempt is completed). No default map ships, because what
+  `answered` means for an outbound agent call is not documented in anything the lab read.
+- Deduped on `call_id + event` (redelivery -> stored result + `duplicate: true`); final
+  states never move back (`started` after `ended` -> `stale`); a task closed meanwhile ->
+  `late`; a task reassigned off the voice rep -> `needs_review`.
+- An event for an attempt whose send is claimed right now -> **409** and nothing written, so
+  Aircall redelivers after the dispatch has committed its answer (otherwise the dispatch
+  would write over the webhook's state).
+
+Payload fields come from the `aircall-api` 2.1.0 `AIVoiceAgent` model (read 2026-12-15);
+the joining assumption that the webhook's `ai_voice_agent_id` equals the `{agent_id}` used
+to create the call is unconfirmed. Never run against a live delivery.
+
+Not yet: `escalated` / `summary` events (`extracted_data` could carry a booked meeting),
+Retell / Vapi / ElevenLabs / Bland providers. The dispatch tick was never run against a
+live Aircall account.
 
 ### Leased hold on the e-mail step (`calls.hold`)
 
@@ -483,5 +511,5 @@ pytest -q
   timeout hits keeps going in the service; the next one gets 409.
 - The voice claim lease is wall-clock time from `as_of`; hosts with skewed clocks sharing
   one database could shorten it. SQLite only, like the rest of the store.
-- Consent / calling-hours rules and the AI voice path (async create, idempotency key,
-  webhooks, outcome vocabulary) are the next ROADMAP items, not built yet.
+- Consent (opt-in / legitimate-interest evidence per lead) is not checked before AI-voice
+  calls yet; calling hours and DNC are.

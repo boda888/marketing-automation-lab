@@ -118,6 +118,10 @@ class VoiceAttempt:
     # a person checked the provider and found no call for this key: the next dispatch may
     # re-send without a lookup (cleared again by that send)
     confirmed_absent: bool = False
+    # the provider's call id from a webhook (Aircall: the 202 answer is a request id, the
+    # call id only arrives with ai_voice_agent.started / .ended) and why the call ended
+    call_id: str | None = None
+    end_reason: str | None = None
 
 
 @dataclass(frozen=True)

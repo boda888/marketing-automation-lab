@@ -23,7 +23,9 @@
 ``POST /v1/calls/voice/attempts/{key}/resolve``  {resolution: not_placed | adopt, note,
                                             call_id?, provider_status?} -> a person's answer for
                                             an ``outcome_unknown`` attempt (no SQL needed)
-``POST /v1/calls/aircall/webhook``          Aircall `call.tagged` / `call.ended` -> outcome
+``POST /v1/calls/aircall/webhook``          Aircall `call.tagged` / `call.ended` -> outcome;
+                                            `ai_voice_agent.started` / `.ended` -> voice
+                                            attempt + task (`calls.voice_intake`)
                                             (body `token`, not the bearer token)
 ``GET  /healthz``
 
@@ -72,6 +74,7 @@ from .ticklock import TickBusy
 from .transport import UrllibTransport
 from .voice import ATTEMPT_STATES, RESOLUTIONS, ResolveConflict, VoiceDispatcher
 from .voice_batch import DEFAULT_LIMIT, MAX_LIMIT, attempt_json, dispatch_due
+from .voice_intake import EndReasonMap, parse_ai_voice
 
 MAX_ITEMS = 1_000
 MAX_QUEUE_ENTRIES = 5_000
@@ -212,11 +215,14 @@ def create_app(
     calling_hours: CallingHours | None = None,
     voice: VoiceDispatcher | None = None,
     voice_rep: str | None = None,
+    end_reasons: EndReasonMap | None = None,
 ) -> FastAPI:
     if sync is not None and store.path == ":memory:":
         raise ValueError("the queue-sync route needs a database file for its tick lock")
     if (voice is None) != (not voice_rep):
         raise ValueError("voice dispatch needs both a dispatcher and a voice_rep")
+    if end_reasons is not None and voice is None:
+        raise ValueError("an end-reason map needs AI voice (dispatcher + voice_rep)")
     if voice_rep and sync is not None:
         if voice_rep in sync.user_ids:
             # the queue sync would put the same tasks in a human dialer queue: rung twice
@@ -435,11 +441,16 @@ def create_app(
     def aircall_webhook(payload: Annotated[dict[str, Any], Body()]) -> dict:
         """Aircall cannot send a bearer header: it puts the webhook token in the body.
         Anything authenticated gets a 200 (Aircall retries non-2xx and disables the hook
-        after repeated failures), with what happened in `action`."""
-        if not aircall_token or tag_map is None:
+        after repeated failures), with what happened in `action` — except an AI-voice event
+        for an attempt whose send is claimed right now: 409, so Aircall redelivers it."""
+        if not aircall_token:
             raise HTTPException(503, "Aircall intake is not configured")
         if not verify_token(payload.get("token"), aircall_token):
             raise HTTPException(401, "missing or wrong webhook token")
+        if str(payload.get("event", "")).startswith("ai_voice_agent."):
+            return _voice_webhook(payload)
+        if tag_map is None:
+            raise HTTPException(503, "Aircall disposition intake is not configured")
         try:
             call = parse_aircall(payload)
         except PayloadError as exc:
@@ -452,6 +463,24 @@ def create_app(
                 call, tag_map, engine, phone_map, rep_users
             ),
         )
+        return result if first else {**result, "duplicate": True}
+
+    def _voice_webhook(payload: dict[str, Any]) -> dict:
+        if voice is None or not voice_rep:
+            return {"action": "ignored", "reason": "AI voice is not configured"}
+        try:
+            event = parse_ai_voice(payload)
+        except PayloadError as exc:
+            return {"action": "rejected", "reason": str(exc)}
+        if event is None:
+            return {"action": "ignored", "event": payload.get("event")}
+        if event.agent_id != voice.agent_id:
+            return {"action": "ignored", "reason": "another AI voice agent"}
+        first, result = store.apply_voice_webhook(
+            event, voice.provider.name, voice_rep, end_reasons, datetime.now(UTC)
+        )
+        if result.get("action") == "claimed":
+            raise HTTPException(409, "a send for this attempt is in progress; redeliver")
         return result if first else {**result, "duplicate": True}
 
     @app.get("/healthz")
@@ -494,6 +523,13 @@ def app_from_env() -> FastAPI:
             UrllibTransport(timeout=sync.timeout), sync.authorization, base_url=sync.base_url
         )
         voice = VoiceDispatcher(AircallVoiceProvider(client), agent_id, hours=sync.hours)
+    end_reasons = None
+    raw_end = os.environ.get("CALLS_VOICE_END_REASON_MAP", "").strip()
+    if raw_end:
+        if voice is None:
+            raise RuntimeError("CALLS_VOICE_END_REASON_MAP is set but AI voice is not")
+        hours = float(os.environ.get("CALLS_CALLBACK_AFTER_HOURS", "24"))
+        end_reasons = EndReasonMap(json.loads(raw_end), timedelta(hours=hours))
     return create_app(
         CallStore(path),
         api_token=token,
@@ -502,4 +538,5 @@ def app_from_env() -> FastAPI:
         sync=sync,
         voice=voice,
         voice_rep=voice_rep,
+        end_reasons=end_reasons,
     )
