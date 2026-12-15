@@ -31,6 +31,9 @@ AI voice attempts (`dispatch_voice`) are written *before* the create request lea
 is written in a second one. A crash between the two leaves an `outcome_unknown` row, which
 the next dispatch resolves the safe way (native key re-send, lookup, or needs_review) instead
 of dialling blind. A live claim makes a second process answer `in_flight` without sending.
+The claim is a compare-and-set on the whole stored row, so a webhook status or a person's
+resolution (`resolve_voice_attempt`) written after a dispatch read the row also makes that
+dispatch answer `in_flight` instead of sending over it.
 
 The whole state is loaded per transaction. That is fine for thousands of leads; beyond that
 the engine needs per-lead loading, which it does not have yet.
@@ -43,13 +46,21 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from calls.queue import MapRow, PhoneMap
 from calls.tasks import CallTask, EngagementEvent, TaskEngine, TriggerRules
-from calls.voice import VoiceAttempt, VoiceDecision, VoiceDispatcher, apply_status, attempt_key
+from calls.voice import (
+    ResolveConflict,
+    VoiceAttempt,
+    VoiceDecision,
+    VoiceDispatcher,
+    apply_status,
+    attempt_key,
+    resolve_unknown,
+)
 
 DEFAULT_CLAIM = timedelta(minutes=2)  # longer than any create-call timeout
 
@@ -165,8 +176,10 @@ def task_from_doc(doc: str) -> CallTask:
 
 
 def attempt_to_doc(attempt: VoiceAttempt) -> str:
+    extra = {"confirmed_absent": True} if attempt.confirmed_absent else {}
     return json.dumps(
         {
+            **extra,
             "idempotency_key": attempt.idempotency_key,
             "task_id": attempt.task_id,
             "lead_id": attempt.lead_id,
@@ -201,6 +214,7 @@ def attempt_from_doc(doc: str) -> VoiceAttempt:
         provider_status=d["provider_status"],
         sends=d["sends"],
         detail=d["detail"],
+        confirmed_absent=d.get("confirmed_absent", False),
     )
 
 
@@ -403,10 +417,14 @@ class CallStore:
     # -- AI voice attempts -------------------------------------------------------------
     @staticmethod
     def _load_attempt(db: sqlite3.Connection, key: str) -> tuple[VoiceAttempt, float | None] | None:
-        row = db.execute(
+        row = CallStore._load_attempt_row(db, key)
+        return (attempt_from_doc(row[0]), row[1]) if row else None
+
+    @staticmethod
+    def _load_attempt_row(db: sqlite3.Connection, key: str) -> tuple[str, float | None] | None:
+        return db.execute(
             "SELECT doc, claim_until FROM voice_attempts WHERE idempotency_key = ?", (key,)
         ).fetchone()
-        return (attempt_from_doc(row[0]), row[1]) if row else None
 
     @staticmethod
     def _upsert_attempt(
@@ -437,7 +455,8 @@ class CallStore:
            memory (the database is the ledger). A live claim -> `in_flight`, nothing sent.
         2. Right before each create request the attempt is committed as `outcome_unknown`
            with `sends` counted and a claim until `as_of + claim` — compare-and-set on the
-           stored `sends`, so of two processes only one sends; the other gets `in_flight`.
+           stored row (`sends` and doc), so of two processes only one sends and a status or
+           resolution written meanwhile is never overwritten; the loser gets `in_flight`.
         3. The answer (created / rejected / outcome_unknown / adopted / needs_review) is
            committed and the claim cleared. If the process dies in between, the row stays
            `outcome_unknown` and the next dispatch after the claim expires resolves it
@@ -450,7 +469,9 @@ class CallStore:
         key = attempt_key(task)
         now = as_of.timestamp()
         with self._write() as db:
-            stored = self._load_attempt(db, key)
+            row = self._load_attempt_row(db, key)
+        stored = (attempt_from_doc(row[0]), row[1]) if row else None
+        stored_doc = row[0] if row else None
         if stored is None:
             dispatcher.attempts.pop(key, None)
             before_doc = None
@@ -476,10 +497,10 @@ class CallStore:
                 else:
                     cur = db.execute(
                         "UPDATE voice_attempts SET state = ?, sends = ?, claim_until = ?, "
-                        "doc = ? WHERE idempotency_key = ? AND sends = ? "
+                        "doc = ? WHERE idempotency_key = ? AND sends = ? AND doc = ? "
                         "AND (claim_until IS NULL OR claim_until <= ?)",
                         (pending.state, pending.sends, until, attempt_to_doc(pending), key,
-                         stored_sends, now),
+                         stored_sends, stored_doc, now),
                     )  # fmt: skip
                 if cur.rowcount != 1:
                     raise ClaimLost(key)
@@ -527,12 +548,52 @@ class CallStore:
 
     def voice_attempts(self, state: str | None = None) -> list[VoiceAttempt]:
         """Read-only list (e.g. every `outcome_unknown` for a person to check)."""
+        return [attempt for attempt, _ in self.voice_attempt_claims(state)]
+
+    def voice_attempt_claims(
+        self, state: str | None = None
+    ) -> list[tuple[VoiceAttempt, datetime | None]]:
+        """Like `voice_attempts`, with each row's send claim (`None` = not claimed); a claim
+        later than now means a dispatch is sending right now."""
         with self._write() as db:
             if state is None:
-                rows = db.execute("SELECT doc FROM voice_attempts ORDER BY idempotency_key")
+                rows = db.execute(
+                    "SELECT doc, claim_until FROM voice_attempts ORDER BY idempotency_key"
+                )
             else:
                 rows = db.execute(
-                    "SELECT doc FROM voice_attempts WHERE state = ? ORDER BY idempotency_key",
+                    "SELECT doc, claim_until FROM voice_attempts WHERE state = ? "
+                    "ORDER BY idempotency_key",
                     (state,),
                 )
-            return [attempt_from_doc(doc) for (doc,) in rows]
+            return [
+                (attempt_from_doc(doc), None if c is None else datetime.fromtimestamp(c, UTC))
+                for doc, c in rows
+            ]
+
+    def resolve_voice_attempt(
+        self,
+        idempotency_key: str,
+        resolution: str,
+        at: datetime,
+        note: str,
+        call_id: str | None = None,
+        provider_status: str | None = None,
+    ) -> VoiceAttempt:
+        """A person's answer for an `outcome_unknown` attempt (`calls.voice.resolve_unknown`)
+        in one transaction. Raises `KeyError` for a key the lab never dispatched and
+        `ResolveConflict` while a send is claimed (a dispatch is sending right now) or when
+        the attempt already has an answer. The row's doc changes, so a dispatch that read
+        the row before this write loses its claim (`in_flight`) instead of overwriting it."""
+        if at.tzinfo is None or at.utcoffset() is None:
+            raise ValueError("at must be timezone-aware")
+        with self._write() as db:
+            stored = self._load_attempt(db, idempotency_key)
+            if stored is None:
+                raise KeyError(idempotency_key)
+            attempt, claim_until = stored
+            if claim_until is not None and claim_until > at.timestamp():
+                raise ResolveConflict("a send is claimed right now; check again after it")
+            resolve_unknown(attempt, resolution, at, note, call_id, provider_status)
+            self._upsert_attempt(db, attempt, None)
+            return attempt

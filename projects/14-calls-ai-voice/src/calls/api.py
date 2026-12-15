@@ -18,6 +18,11 @@
                                             runs it; 409 while another tick runs
 ``POST /v1/calls/voice/dispatch``         {as_of?, limit?, contexts?} -> one AI-voice tick over the
                                             voice rep's CALL tasks (`calls.voice_batch`)
+``GET  /v1/calls/voice/attempts``           the attempt ledger, ``state`` filter (e.g.
+                                            ``outcome_unknown``: what a person must check)
+``POST /v1/calls/voice/attempts/{key}/resolve``  {resolution: not_placed | adopt, note,
+                                            call_id?, provider_status?} -> a person's answer for
+                                            an ``outcome_unknown`` attempt (no SQL needed)
 ``POST /v1/calls/aircall/webhook``          Aircall `call.tagged` / `call.ended` -> outcome
                                             (body `token`, not the bearer token)
 ``GET  /healthz``
@@ -26,9 +31,10 @@ Status codes, chosen for n8n's HTTP Request node:
 
 - 200 when the request was processed — a batch with rejected items is still a 200 and lists
   them in ``rejected`` (one malformed webhook must not block the rest of the batch);
-- 404 unknown task; 409 a state change the task does not allow (e.g. an outcome on a
-  cancelled task — the lead unsubscribed while the rep was dialling), or a queue-sync tick
-  while another one holds the tick lock (nothing was read or called);
+- 404 unknown task or voice attempt; 409 a state change the task does not allow (e.g. an
+  outcome on a cancelled task — the lead unsubscribed while the rep was dialling), a
+  queue-sync tick while another one holds the tick lock (nothing was read or called), or a
+  resolution for a voice attempt that already has an answer or is being sent right now;
 - 503 the queue sync, the voice dispatch or the Aircall intake is not configured; 422 a request that
   cannot be processed as sent (unknown outcome, naive time, callback in the past);
 - 401 missing or wrong bearer token.
@@ -64,8 +70,8 @@ from .store import CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
 from .ticklock import TickBusy
 from .transport import UrllibTransport
-from .voice import VoiceDispatcher
-from .voice_batch import DEFAULT_LIMIT, MAX_LIMIT, dispatch_due
+from .voice import ATTEMPT_STATES, RESOLUTIONS, ResolveConflict, VoiceDispatcher
+from .voice_batch import DEFAULT_LIMIT, MAX_LIMIT, attempt_json, dispatch_due
 
 MAX_ITEMS = 1_000
 MAX_QUEUE_ENTRIES = 5_000
@@ -144,6 +150,13 @@ class VoiceDispatchRequest(BaseModel):
     as_of: datetime | None = None  # default: the server's clock
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
     contexts: dict[str, dict[str, str]] = Field(default_factory=dict, max_length=MAX_ITEMS)
+
+
+class ResolveRequest(BaseModel):
+    resolution: str
+    note: str = Field(min_length=1, max_length=500)  # who checked the provider, what they saw
+    call_id: str | None = Field(default=None, max_length=200)
+    provider_status: str | None = Field(default=None, max_length=50)
 
 
 class CommitRequest(BaseModel):
@@ -379,6 +392,44 @@ def create_app(
         as_of = req.as_of or datetime.now(UTC)
         _aware(as_of, "as_of")
         return dispatch_due(store, voice, voice_rep, as_of, limit=req.limit, contexts=req.contexts)
+
+    @app.get("/v1/calls/voice/attempts", dependencies=auth)
+    def voice_attempts(
+        state: str | None = None, limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 100
+    ) -> dict:
+        """The attempt ledger for a person: `count` is the total, `attempts` the first
+        `limit` by key; `claimed` = a dispatch is sending right now (do not resolve yet)."""
+        if state is not None and state not in ATTEMPT_STATES:
+            raise HTTPException(422, f"state must be one of {ATTEMPT_STATES}")
+        now = datetime.now(UTC)
+        rows = store.voice_attempt_claims(state)
+        return {
+            "count": len(rows),
+            "attempts": [
+                {"task_id": a.task_id, "lead_id": a.lead_id, **attempt_json(a),
+                 "claimed": until is not None and until > now}
+                for a, until in rows[:limit]
+            ],
+        }  # fmt: skip
+
+    @app.post("/v1/calls/voice/attempts/{key}/resolve", dependencies=auth)
+    def voice_resolve(key: str, req: ResolveRequest) -> dict:
+        """A person checked the provider for an `outcome_unknown` attempt. `not_placed`: the
+        next tick may re-send (through every gate) without a lookup; `adopt`: the call
+        exists, take its id. Timed by the server's clock, so a claim cannot be dodged."""
+        if req.resolution not in RESOLUTIONS:
+            raise HTTPException(422, f"resolution must be one of {RESOLUTIONS}")
+        try:
+            a = store.resolve_voice_attempt(
+                key, req.resolution, datetime.now(UTC), req.note, req.call_id, req.provider_status
+            )
+        except KeyError:
+            raise HTTPException(404, "unknown voice attempt") from None
+        except ResolveConflict as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"task_id": a.task_id, "lead_id": a.lead_id, **attempt_json(a)}
 
     @app.post("/v1/calls/aircall/webhook")
     def aircall_webhook(payload: Annotated[dict[str, Any], Body()]) -> dict:

@@ -41,7 +41,7 @@ ATTENTION_LIST = 100  # outcome_unknown attempts listed in a report (all are cou
 NEEDS_LOOK = ("needs_review", "outcome_unknown", "rejected", "error")
 
 
-def _attempt_json(attempt: VoiceAttempt | None) -> dict[str, Any] | None:
+def attempt_json(attempt: VoiceAttempt | None) -> dict[str, Any] | None:
     if attempt is None:
         return None
     return {
@@ -53,6 +53,7 @@ def _attempt_json(attempt: VoiceAttempt | None) -> dict[str, Any] | None:
         "sends": attempt.sends,
         "expires_at": attempt.expires_at.isoformat(),
         "detail": attempt.detail,
+        "confirmed_absent": attempt.confirmed_absent,
     }
 
 
@@ -120,7 +121,7 @@ def dispatch_due(
                 break
             decisions.append(
                 {"task_id": task_id, "lead_id": task.lead_id, "action": d.action,
-                 "reason": d.reason, "attempt": _attempt_json(d.attempt)}
+                 "reason": d.reason, "attempt": attempt_json(d.attempt)}
             )  # fmt: skip
     finally:
         dispatcher.stop_reason = original_stop
@@ -141,7 +142,7 @@ def dispatch_due(
         "outcome_unknown": {
             "count": len(unknown),
             "attempts": [
-                {"task_id": a.task_id, "lead_id": a.lead_id, **_attempt_json(a)}
+                {"task_id": a.task_id, "lead_id": a.lead_id, **attempt_json(a)}
                 for a in unknown[:ATTENTION_LIST]
             ],
         },
@@ -149,4 +150,4 @@ def dispatch_due(
     }
 
 
-__all__ = ["DEFAULT_LIMIT", "MAX_LIMIT", "dispatch_due"]
+__all__ = ["DEFAULT_LIMIT", "MAX_LIMIT", "attempt_json", "dispatch_due"]

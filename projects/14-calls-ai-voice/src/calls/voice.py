@@ -115,6 +115,9 @@ class VoiceAttempt:
     provider_status: str | None = None
     sends: int = 1
     detail: str = ""
+    # a person checked the provider and found no call for this key: the next dispatch may
+    # re-send without a lookup (cleared again by that send)
+    confirmed_absent: bool = False
 
 
 @dataclass(frozen=True)
@@ -238,7 +241,7 @@ class VoiceDispatcher:
         as_of: datetime,
         before_send: Callable[[VoiceAttempt], None] | None = None,
     ) -> VoiceDecision:
-        if not self.provider.native_idempotency:
+        if not self.provider.native_idempotency and not attempt.confirmed_absent:
             try:
                 found = self.provider.lookup(attempt.idempotency_key)
             except LookupUnsupported:
@@ -253,11 +256,12 @@ class VoiceDispatcher:
             before_send(
                 replace(
                     attempt, sends=attempt.sends + 1, expires_at=request.expires_at,
-                    updated_at=as_of,
+                    updated_at=as_of, confirmed_absent=False,
                 )
             )  # fmt: skip
         attempt.sends += 1
         attempt.expires_at = request.expires_at
+        attempt.confirmed_absent = False
         return self._apply(attempt, self.provider.create_call(request), as_of)
 
     def _apply(self, attempt: VoiceAttempt, result: CreateResult, as_of: datetime) -> VoiceDecision:
@@ -299,6 +303,63 @@ def apply_status(
     elif attempt.state not in FINAL_STATES:
         attempt.state = state
         attempt.provider_status = provider_status
+    attempt.updated_at = at
+    return attempt
+
+
+RESOLUTIONS = ("not_placed", "adopt")
+
+
+class ResolveConflict(Exception):
+    """The attempt is not (or no longer) waiting for a person: it has an answer, or a send
+    is claimed right now."""
+
+
+def resolve_unknown(
+    attempt: VoiceAttempt,
+    resolution: str,
+    at: datetime,
+    note: str,
+    call_id: str | None = None,
+    provider_status: str | None = None,
+) -> VoiceAttempt:
+    """A person's answer for an `outcome_unknown` attempt, after checking the provider's
+    dashboard (the lab could not: no native key, no lookup by key).
+
+    - `not_placed`: no call exists for this key. The attempt stays `outcome_unknown` but is
+      marked `confirmed_absent`, so the next dispatch re-sends through every gate (task
+      still CALL, lead not stopped, DNC, calling hours) without a lookup.
+    - `adopt`: the call exists; `call_id` is required and the state comes from
+      `provider_status` (default `queued`: the outcome arrives later by webhook or poll).
+
+    `note` (who checked, what they saw) is required and kept in `detail`. Raises
+    `ResolveConflict` when the attempt is not `outcome_unknown`, `ValueError` for a request
+    that does not make sense."""
+    if at.tzinfo is None or at.utcoffset() is None:
+        raise ValueError("at must be timezone-aware")
+    note = note.strip()
+    if not note:
+        raise ValueError("note required: who checked the provider and what they found")
+    if resolution not in RESOLUTIONS:
+        raise ValueError(f"resolution must be one of {RESOLUTIONS}")
+    if attempt.state != "outcome_unknown":
+        raise ResolveConflict(f"attempt is {attempt.state}, not outcome_unknown")
+    if resolution == "not_placed":
+        if call_id or provider_status:
+            raise ValueError("not_placed takes no call_id or provider_status")
+        attempt.confirmed_absent = True
+        attempt.detail = f"not placed (checked by a person): {note}"
+    else:
+        if not call_id or not call_id.strip():
+            raise ValueError("adopt needs the provider's call_id")
+        state = PROVIDER_STATES.get((provider_status or "queued").casefold())
+        if state is None:
+            raise ValueError(f"unmapped provider_status {provider_status!r}")
+        attempt.provider_call_id = call_id.strip()
+        attempt.provider_status = provider_status
+        attempt.state = state
+        attempt.confirmed_absent = False
+        attempt.detail = f"adopted by a person: {note}"
     attempt.updated_at = at
     return attempt
 
@@ -348,6 +409,8 @@ __all__ = [
     "CreateResult",
     "FakeVoiceProvider",
     "LookupUnsupported",
+    "RESOLUTIONS",
+    "ResolveConflict",
     "VoiceAttempt",
     "VoiceCallRequest",
     "VoiceDecision",
@@ -355,5 +418,6 @@ __all__ = [
     "VoiceProvider",
     "apply_status",
     "attempt_key",
+    "resolve_unknown",
     "window_end",
 ]

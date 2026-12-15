@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.13** (2026-12-14) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.14** (2026-12-15) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -16,7 +16,8 @@ tests against a fake Aircall in memory and over real HTTP on 127.0.0.1; and an A
 voice-agent dispatch interface (gates before create, the lab's own idempotency key, async
 create states) with a fake provider and an Aircall AI Voice Agent provider, its attempt
 ledger persisted in the store with a claim committed before every create request, and an
-authenticated `POST /v1/calls/voice/dispatch` tick over the voice rep's tasks.
+authenticated `POST /v1/calls/voice/dispatch` tick over the voice rep's tasks, plus routes
+for a person to read the ledger and resolve an `outcome_unknown` attempt without SQL.
 
 ## What exists
 
@@ -177,6 +178,10 @@ store.voice_attempts("outcome_unknown")  # what a person has to check
 - a crash in between leaves `outcome_unknown`: after the lease the next dispatch re-sends
   only with a native key, looks the call up when it can, and otherwise reports
   `needs_review` — the number is never rung twice (tests crash the process mid-request);
+- the claim compares the whole stored row (0.0.14), not only `sends`: a webhook status or a
+  person's resolution written after a dispatch read the row (e.g. during its lookup) makes
+  that dispatch answer `in_flight` instead of sending over it — before 0.0.14 the claim
+  overwrote such a status and the call was created again;
 - held / skipped dispatches write no row; final states never move back on a late status.
 
 **Dispatch tick** (`calls.voice_batch.dispatch_due`, `POST /v1/calls/voice/dispatch`,
@@ -214,6 +219,27 @@ counts-only alert (no lead ids or numbers; the stop reason is reduced to a flag)
 other status goes to Stop and Error. A tick that ran pings 09's watchdog check
 `calls-voice-dispatch`. Tested by structure, and the IF rules are fed real route answers;
 the workflow was never imported into a running n8n.
+
+**Resolving `outcome_unknown` by hand** (0.0.14): with no native key and no lookup by key,
+an unknown attempt stays `needs_review` until a person checks the provider's dashboard.
+
+```bash
+curl "localhost:8000/v1/calls/voice/attempts?state=outcome_unknown" -H "Authorization: Bearer $CALLS_API_TOKEN"
+curl -X POST localhost:8000/v1/calls/voice/attempts/vc_.../resolve -H "Authorization: Bearer $CALLS_API_TOKEN" \
+     -H 'Content-Type: application/json' -d '{"resolution": "not_placed", "note": "ops: no call in the dashboard"}'
+```
+
+- `GET /v1/calls/voice/attempts?state=&limit=` lists the ledger (`count` = total) with
+  `claimed: true` while a dispatch is sending that attempt right now;
+- `not_placed`: no call exists. The attempt stays `outcome_unknown`, marked
+  `confirmed_absent`, and the next tick re-sends it through every gate (task still CALL,
+  lead not stopped, DNC, calling hours) without a lookup. One send uses up the
+  confirmation, so a second timeout needs a person again;
+- `adopt`: the call exists — `call_id` required, state from `provider_status` (default
+  `queued`; `COMPLETED` / `FAILED` etc. map as for webhooks), and the tick stops redialling;
+- `note` (who checked, what they saw) is required and kept in `detail`. 404 unknown key,
+  409 when the attempt already has an answer or a send is claimed (the server's clock
+  decides, not the caller's), 422 for a resolution that makes no sense.
 
 Not yet: `ai_voice_agent.*` webhook intake,
 Retell / Vapi / ElevenLabs / Bland providers, and mapping call outcomes onto the task
@@ -294,6 +320,9 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
 | `POST /v1/calls/queue/plan` | `{as_of, queues: {rep: [{id, number, called, created_at}]}}` → `released` (due callbacks moved back to CALL) and the plan: `add`, `remove` (with reason), `map_upserts`, `conflicts`, `awaiting_outcome`, `foreign` |
 | `POST /v1/calls/queue/commit` | `{rows}` → the map rows written; a row is rejected unless its task exists and it matches that task's lead and phone |
 | `POST /v1/calls/queue/sync` | `{as_of?}` → one Aircall Power Dialer tick (the CLI's report, `counts` included); 409 while another tick holds the lock; 503 until the Aircall sync is configured |
+| `POST /v1/calls/voice/dispatch` | `{as_of?, limit?, contexts?}` → one AI-voice tick (see above); 503 until voice is configured |
+| `GET /v1/calls/voice/attempts` | `?state=&limit=` → the voice attempt ledger with `claimed` per row |
+| `POST /v1/calls/voice/attempts/{key}/resolve` | `{resolution: not_placed \| adopt, note, call_id?, provider_status?}` → the resolved attempt; 404 / 409 / 422 |
 
 - **Plan, then commit.** Planning writes nothing to the phone map. The workflow makes the
   dialer calls and posts back only the `map_upserts` of reps whose add succeeded; a failed
