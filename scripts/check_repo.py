@@ -3,12 +3,17 @@
 - every project has README.md, pyproject.toml and a non-empty tests/ dir
 - .agent/state.json parses and has the fields the daily agent relies on
 - every n8n workflow JSON parses, has unique node names and valid connections
+- no HTTP Request node carries a literal key in its header / query parameters or URL: n8n
+  hands the node's parameters in clear text to the error workflow (live n8n 2.49.9,
+  research/notes/2026-12-16-R9-live-n8n-retry-dedupe-error-payload.md); keys belong in
+  credentials
 - research notes follow the template and research screenshots stay small
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -70,6 +75,72 @@ def check_n8n(errors: list[str]) -> None:
                         errors.append(f"{rel}: connection to unknown node {link.get('node')!r}")
 
 
+HTTP_REQUEST = "n8n-nodes-base.httpRequest"
+SECRET_NAME = re.compile(
+    r"^(authorization|proxy-authorization|x-?api-?key|api[-_]?key|apikey|"
+    r"(access|auth|api|bearer|refresh)?[-_]?token|secret|client[-_]?secret|password)$",
+    re.IGNORECASE,
+)
+SECRET_QUERY = re.compile(
+    r"[?&](api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|key|secret)=([^&#]*)",
+    re.IGNORECASE,
+)
+
+
+def _is_reference(value: str) -> bool:
+    """An n8n expression that pulls the value from elsewhere (``={{ ... }}``)."""
+    return value.startswith("=") and "{{" in value
+
+
+def inline_secrets(node: dict) -> list[str]:
+    """Literal keys in an HTTP Request node's headers, query parameters or URL.
+
+    Values that are expressions (``={{ $env.X }}``, ``={{ $('Config')... }}``) and empty
+    values pass; a literal string or an expression without ``{{`` (``=Bearer abc``) fails.
+    """
+    if node.get("type") != HTTP_REQUEST:
+        return []
+    params = node.get("parameters") or {}
+    found = []
+    for field in ("headerParameters", "queryParameters"):
+        for item in (params.get(field) or {}).get("parameters") or []:
+            name, value = str(item.get("name", "")), item.get("value")
+            literal = isinstance(value, str) and value.strip() and not _is_reference(value.strip())
+            if SECRET_NAME.match(name.strip()) and literal:
+                found.append(f"{field} {name!r}")
+    for field in ("jsonHeaders", "jsonQuery"):
+        text = params.get(field)
+        if isinstance(text, str) and text.strip() and not _is_reference(text.strip()):
+            try:
+                pairs = json.loads(text)
+            except json.JSONDecodeError:
+                pairs = {}
+            for name, value in pairs.items() if isinstance(pairs, dict) else []:
+                if SECRET_NAME.match(str(name)) and isinstance(value, str) and value.strip():
+                    found.append(f"{field} {name!r}")
+    url = params.get("url")
+    if isinstance(url, str):
+        for match in SECRET_QUERY.finditer(url):
+            value = match.group(2)
+            if value and "{{" not in value:
+                found.append(f"url query {match.group(1)!r}")
+    return found
+
+
+def check_n8n_secrets(errors: list[str]) -> None:
+    for wf_path in sorted(ROOT.glob("projects/*/n8n/*.json")):
+        try:
+            wf = json.loads(wf_path.read_text())
+        except json.JSONDecodeError:
+            continue  # reported by check_n8n
+        for node in wf.get("nodes", []):
+            for where in inline_secrets(node):
+                errors.append(
+                    f"{wf_path.relative_to(ROOT)}: node {node.get('name')!r} has a literal "
+                    f"key in {where}; use an n8n credential or an expression"
+                )
+
+
 NOTE_SECTIONS = ("## Question", "## Findings", "## Apply", "## Lab impact", "## Sources")
 MAX_ASSET_BYTES = 300_000
 ASSET_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
@@ -108,6 +179,7 @@ def main() -> int:
     check_projects(errors)
     check_state(errors)
     check_n8n(errors)
+    check_n8n_secrets(errors)
     check_research(errors)
     for e in errors:
         print(f"ERROR: {e}")

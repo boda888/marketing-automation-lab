@@ -583,3 +583,7 @@ v0.1.1 (2026-12-16): **alerts name the failing input item.** `parse_error_event`
 3 (index 2)"), checked against an item captured from a live n8n 2.49.9 run; the position
 does not split the fingerprint, and the item's request body and node parameters (inline
 keys in clear text there) are proven never to reach the alert text or event.
+Workflow hygiene: `scripts/check_repo.py` (CI) now refuses a literal key in any HTTP
+Request node's header / query parameters, JSON headers / query or URL query string, since
+n8n hands those parameters to the error workflow as is; expressions (`={{ $env.X }}`) and
+credentials pass (`tests/test_workflow_hygiene.py`).
