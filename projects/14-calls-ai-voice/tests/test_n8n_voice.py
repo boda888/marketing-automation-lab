@@ -7,6 +7,7 @@ The IF nodes' rules are mirrored in `branch()` and fed real answers of the dispa
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -121,3 +122,29 @@ def test_service_answers_land_on_the_right_nodes(tmp_path):
         )
     )
     assert branch(clean.post("/v1/calls/voice/dispatch", json=body, headers=AUTH)) == PING
+
+
+def test_alert_points_a_person_at_the_review_and_resolve_routes(tmp_path):
+    """The alert's `review` / `resolve` paths are real routes: following them with the
+    bearer token lists the unknown attempt and resolves it, so nobody needs SQL."""
+    body = NODES[ALERT]["parameters"]["jsonBody"]
+    review = re.search(r"'(/v1/calls/voice/attempts\?state=outcome_unknown)'", body).group(1)
+    resolve = re.search(r"'(/v1/calls/voice/attempts/\{idempotency_key\}/resolve)'", body)
+    assert "calls_url" in body and "outcome_unknown.count > 0 ?" in body  # null when none
+    store = CallStore(str(tmp_path / "calls.db"))
+    with store.engine() as eng:
+        ev = EngagementEvent("x", "r1", "l1", "reply", T0, reply_class="question")
+        eng.ingest(ev, Lead("l1", "+442079460001", "ai-voice"))
+    provider = FakeVoiceProvider(native_idempotency=False, script=["unknown_sent"])
+    client = TestClient(
+        create_app(store, TOKEN, voice=VoiceDispatcher(provider, "agent-1"), voice_rep="ai-voice")
+    )
+    tick = client.post("/v1/calls/voice/dispatch", json={"as_of": T0.isoformat()}, headers=AUTH)
+    assert tick.json()["outcome_unknown"]["count"] == 1
+    assert client.get(review).status_code == 401  # the link alone opens nothing
+    (listed,) = client.get(review, headers=AUTH).json()["attempts"]
+    path = resolve.group(1).replace("{idempotency_key}", listed["idempotency_key"])
+    answer = {"resolution": "adopt", "call_id": "9001", "note": "ops: call found in Aircall"}
+    done = client.post(path, json=answer, headers=AUTH)
+    assert done.status_code == 200 and done.json()["state"] == "queued"
+    assert client.get(review, headers=AUTH).json()["attempts"] == []

@@ -176,7 +176,7 @@
         "url": "={{ $('Config').first().json.alert_url }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ text: 'AI voice dispatch needs a look: calls with an unknown outcome, needs_review, rejected creates or a stopped tick. Nothing is redialled blind; the report with the attempts is in n8n execution ' + $execution.id, counts: $json.body.counts, outcome_unknown: $json.body.outcome_unknown.count, remaining: $json.body.remaining, stopped: $json.body.stopped !== null }) }}",
+        "jsonBody": "={{ JSON.stringify({ text: 'AI voice dispatch needs a look: calls with an unknown outcome, needs_review, rejected creates or a stopped tick. Nothing is redialled blind; the report with the attempts is in n8n execution ' + $execution.id + ($json.body.outcome_unknown.count > 0 ? '. To resolve: GET review (bearer token), check each call in Aircall, then POST resolve with resolution not_placed (no call: one re-send through the gates) or adopt (the call exists: give call_id) and a note' : ''), counts: $json.body.counts, outcome_unknown: $json.body.outcome_unknown.count, remaining: $json.body.remaining, stopped: $json.body.stopped !== null, review: $json.body.outcome_unknown.count > 0 ? $('Config').first().json.calls_url + '/v1/calls/voice/attempts?state=outcome_unknown' : null, resolve: $json.body.outcome_unknown.count > 0 ? $('Config').first().json.calls_url + '/v1/calls/voice/attempts/{idempotency_key}/resolve' : null }) }}",
         "options": {
           "timeout": 10000
         }

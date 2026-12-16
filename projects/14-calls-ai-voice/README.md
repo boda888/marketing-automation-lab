@@ -215,7 +215,11 @@ curl -X POST localhost:8000/v1/calls/voice/dispatch -H "Authorization: Bearer $C
 n8n: [`n8n/voice-dispatch-tick.json`](n8n/voice-dispatch-tick.json) posts the tick every
 10 minutes with `limit` from its Config node. The HTTP node never retries, because a lost
 create is resolved by the ledger and not by a re-post. A 200 with `ok: false` sends a
-counts-only alert (no lead ids or numbers; the stop reason is reduced to a flag). Any
+counts-only alert (no lead ids or numbers; the stop reason is reduced to a flag). When
+attempts have an unknown outcome, the alert also carries `review`
+(`GET <calls_url>/v1/calls/voice/attempts?state=outcome_unknown`) and `resolve`
+(`POST .../attempts/{idempotency_key}/resolve`) — links that still need the bearer token,
+so the person on call gets from the alert to the answer without SQL (0.0.16). Any
 other status goes to Stop and Error. A tick that ran pings 09's watchdog check
 `calls-voice-dispatch`. Tested by structure, and the IF rules are fed real route answers;
 the workflow was never imported into a running n8n.
