@@ -1,8 +1,8 @@
 """Dead-letter store for items that did not land, with a replay that refuses unsafe rows.
 
-n8n's error workflow carries no items, so the lead that failed is named nowhere a person
-looks. Each per-item stop from ``/v1/decide`` (or a node's error output) becomes one row
-here, keyed by ``(scope, key)``:
+n8n's error workflow carries only the failing item's position and raw request, so the
+lead that failed is named nowhere a person can safely look. Each per-item stop from
+``/v1/decide`` (or a node's error output) becomes one row here, keyed by ``(scope, key)``:
 
     intake(row)   -> one open row per (scope, key); a repeat failure bumps ``count`` and
                      overwrites outcome / reason instead of adding a second row

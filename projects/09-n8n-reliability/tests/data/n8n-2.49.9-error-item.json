@@ -1,0 +1,73 @@
+{
+  "_comment": "Error Trigger item captured from a live n8n 2.49.9 run on 2026-12-16 (research/notes/2026-12-16-R9-live-n8n-retry-dedupe-error-payload.md): Webhook -> Code -> HTTP Request 4.2 POST to a local mock vendor, input item 3 of 4 answered 500. Only the stack trace was cut to its first line; everything else is as received.",
+  "execution": {
+    "id": "18",
+    "url": "http://localhost:5678/workflow/wffail0000000001/executions/18",
+    "error": {
+      "name": "NodeApiError",
+      "level": "warning",
+      "shouldReport": true,
+      "description": "500 - \"{\\\"ok\\\": false, \\\"id\\\": \\\"3\\\"}\"",
+      "tags": {},
+      "timestamp": 1797408087581,
+      "context": {
+        "itemIndex": 2,
+        "request": {
+          "body": {"id": "3"},
+          "headers": {
+            "accept": "application/json,text/html,application/xhtml+xml,application/xml,text/*;q=0.9, image/*;q=0.8, */*;q=0.7"
+          },
+          "method": "POST",
+          "uri": "http://127.0.0.1:8099/push?test=fail&fail=3&mode=always",
+          "gzip": true,
+          "rejectUnauthorized": true,
+          "followRedirect": true,
+          "resolveWithFullResponse": true,
+          "sendCredentialsOnCrossOriginRedirect": true,
+          "followAllRedirects": true,
+          "timeout": 300000,
+          "encoding": null,
+          "json": false,
+          "useStream": true
+        }
+      },
+      "functionality": "regular",
+      "node": {
+        "id": "Push",
+        "name": "Push",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [400, 0],
+        "parameters": {
+          "curlImport": "",
+          "method": "POST",
+          "url": "http://127.0.0.1:8099/push?test=fail&fail=3&mode=always",
+          "authentication": "none",
+          "provideSslCertificates": false,
+          "sendQuery": false,
+          "sendHeaders": false,
+          "sendBody": true,
+          "contentType": "json",
+          "specifyBody": "json",
+          "jsonBody": "={\"id\": \"{{ $json.id }}\"}",
+          "options": {},
+          "infoMessage": ""
+        }
+      },
+      "messages": ["500 - \"{\\\"ok\\\": false, \\\"id\\\": \\\"3\\\"}\""],
+      "httpCode": "500",
+      "message": "The service was not able to process your request",
+      "stack": "NodeApiError: The service was not able to process your request"
+    },
+    "lastNodeExecuted": "Push",
+    "mode": "webhook",
+    "executionContext": {
+      "version": 1,
+      "establishedAt": 1797408087550,
+      "source": "webhook",
+      "triggerNode": {"name": "Webhook", "type": "n8n-nodes-base.webhook"},
+      "redaction": {"version": 2, "production": false, "manual": false}
+    }
+  },
+  "workflow": {"id": "wffail0000000001", "name": "fail"}
+}

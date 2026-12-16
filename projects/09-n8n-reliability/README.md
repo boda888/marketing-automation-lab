@@ -4,7 +4,9 @@
 n8n's Retry On Fail re-runs the **whole node with every input item** (2–5 tries, a fixed
 wait of at most 5 s, no `Retry-After`), so a 429 on lead 57 of 100 re-sends leads 1–56 to
 the sequencer. The HTTP Request node never retries a 429 by itself, and the error workflow
-carries no items, so the lead that failed is not named anywhere a person looks (research
+carries only the failing item's position and raw request (lead data and the node's
+parameters, inline keys included), so the lead that failed is not named anywhere a person
+can safely look (research
 [R9 2026-11-01](../../research/notes/2026-11-01-R9-n8n-retry-dedupe-error-workflow.md),
 [R9 2026-11-12](../../research/notes/2026-11-12-R9-n8n-rate-limits-queue-mode.md)).
 
@@ -266,7 +268,7 @@ force?}`; `GET /v1/keys/pending?scope=&older_than=`. `RELIABILITY_DB` sets the S
 
 Every `stop` from `/v1/decide` carries a flat `dlq_row`; `POST /v1/dlq` stores it with the
 item's payload and where it came from, so the lead that failed is named in one table instead
-of an error-workflow alert that carries no items.
+of an error-workflow alert that only knows the failing item's position.
 
 ```json
 {"scope": "smartlead:campaign-42", "row": {"key": "ana@acme.example", "outcome": "unknown", ...},
@@ -396,9 +398,10 @@ second; a 429 with `Retry-After: 30` in one holds the other's next push back 30 
 
 ## Error-workflow alerts: `n8n/error-alert.json`
 
-n8n runs a workflow's error workflow only when an execution or its trigger failed, and the
-Error Trigger gets one item with no lead in it (`packages/cli/src/execution-lifecycle/
-execute-error-workflow.ts`):
+n8n runs a workflow's error workflow only when an execution or its trigger failed (and, on
+n8n 2.x, only when the error workflow itself is **published**; an unpublished one is skipped
+with a server log line only). The Error Trigger gets one item
+(`packages/cli/src/execution-lifecycle/execute-error-workflow.ts`):
 
 ```json
 {"execution": {"id": "231", "url": ".../workflow/7/executions/231", "error": {"message": "..."},
@@ -407,13 +410,19 @@ execute-error-workflow.ts`):
 ```
 
 or `{"trigger": {"error", "mode"}, "workflow"}` when the trigger itself failed (no execution
-exists, so there is no link to open). Posting that straight into a chat has three problems
-the service handles:
+exists, so there is no link to open). On a live n8n 2.49.9 run (research
+[R9 2026-12-16](../../research/notes/2026-12-16-R9-live-n8n-retry-dedupe-error-payload.md),
+fixture `tests/data/n8n-2.49.9-error-item.json`) an HTTP Request failure also carried
+`error.context.itemIndex`, `error.context.request` (the failing lead's request body; auth
+headers masked as `**hidden**`) and `error.node.parameters` (the node's config, where a key
+typed into Header Parameters is in clear text). The service reads the item index and
+names the position ("on input item 3 (index 2)"), never the request or parameters.
+Posting the raw item straight into a chat has three problems the service handles:
 
 | problem | what `POST /v1/alerts/n8n-error` does |
 |---|---|
 | a schedule failing every 5 min posts 288 alerts a day | fingerprint = workflow + kind + node + HTTP code + message with ids / numbers / quoted values masked; first per window (`RELIABILITY_ALERT_WINDOW`, 900 s) is `send: true`, repeats are counted and reported on the next sent alert ("+5 similar not sent since …") |
-| vendor errors echo the lead | e-mail addresses masked, message cut to 300 characters |
+| vendor errors echo the lead | e-mail addresses masked, message cut to 300 characters; request body, URI and node parameters never copied into the text or the event |
 | the link opens nothing | trigger failures say so; the kit's workflows set `saveDataErrorExecution: all` (n8n fires the error workflow even when the failed execution is not saved) |
 
 ```text
@@ -487,11 +496,12 @@ continue-on-error: if the service is down, the run fails and the error workflow 
   interval-based only (no cron expressions, no time zones), and only `dlq-replay.json`
   pings out of the box; `retry-loop.json` is a sub-workflow and is covered by its caller.
   `watchdog.json` was never imported into a live n8n.
-- `error-alert.json` was never imported into a live n8n and never received a real Error
-  Trigger item; the payload shape comes from n8n's `execute-error-workflow.ts` and the
-  Error Trigger node on GitHub (master, 2026-11-25). Whether `error.node` / `error.httpCode`
-  survive serialisation into that item was not checked, so the node falls back to
-  `lastNodeExecuted`. Masking covers e-mail addresses only, not names or phone numbers.
+- `error-alert.json` was never imported into a live n8n. The parser was checked against
+  one real Error Trigger item from n8n 2.49.9 (HTTP Request 4.2, regular mode,
+  2026-12-16): `error.node.name`, `error.httpCode` and `error.context.itemIndex` were
+  present there; other node types and n8n v3 were not checked, so the node still falls
+  back to `lastNodeExecuted`. The workflow posts the whole item (request body and node
+  parameters included) to the service over the internal network; the service drops them. Masking covers e-mail addresses only, not names or phone numbers.
 - The n8n error-item shape (where the Node.js error `code` sits on a continue-on-error item)
   was not checked against a live n8n: map it into `error.code` explicitly.
 - Offline tests with a scripted fake vendor; never run against a live vendor or a live n8n.
@@ -567,3 +577,9 @@ open row the next replay would hand out again (the claim still stopped the push)
 
 
 v0.1.0 (2026-11-27): README reordered (problem → architecture → run it → parts → limits), version history moved here; no code change.
+
+v0.1.1 (2026-12-16): **alerts name the failing input item.** `parse_error_event` reads
+`error.context.itemIndex` from the Error Trigger item ("failed at node 'Push' on input item
+3 (index 2)"), checked against an item captured from a live n8n 2.49.9 run; the position
+does not split the fingerprint, and the item's request body and node parameters (inline
+keys in clear text there) are proven never to reach the alert text or event.

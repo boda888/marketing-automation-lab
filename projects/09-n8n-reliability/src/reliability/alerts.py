@@ -8,9 +8,15 @@ execute-error-workflow.ts``):
      "workflow": {"id", "name"}}                       # failed during the run
     {"trigger": {"error": {...}, "mode"}, "workflow": {"id", "name"}}   # failed in the trigger
 
-The payload carries no items, so an alert can name the workflow, node and execution but
-never the lead: per-lead failures live in the DLQ (``GET /v1/dlq``). Three things a raw
-"send the payload to Slack" error workflow gets wrong, handled here:
+A live n8n 2.49.9 run (research note 2026-12-16) showed what else the execution's
+``error`` holds for an HTTP Request failure: ``context.itemIndex`` (which input item
+failed), ``context.request`` (that item's request, body = lead data; auth headers shown as
+``**hidden**``) and ``node.parameters`` (the node's whole config, so a key typed into
+Header Parameters arrives in clear text). This module reads only the message, description,
+HTTP code, node name and item index; request and parameters are never echoed. The alert
+names the failing item's position, never the lead: per-lead failures live in the DLQ
+(``GET /v1/dlq``). n8n 2.x runs the error workflow only once it is published. Three things
+a raw "send the payload to Slack" error workflow gets wrong, handled here:
 
 - **Alert storms.** A schedule that fails every 5 minutes would post 288 messages a day.
   Alerts are fingerprinted (workflow + kind + node + the error message with ids, numbers,
@@ -84,6 +90,7 @@ class ErrorEvent:
     node: str | None = None
     message: str = ""
     http_code: str | None = None
+    item_index: int | None = None  # 0-based input item the node failed on, when n8n says
 
     @property
     def test(self) -> bool:
@@ -110,6 +117,15 @@ def _error_message(error: Any) -> tuple[str, str | None, str | None]:
     return mask_message(message), node_name, _text(error.get("httpCode"))
 
 
+def _item_index(error: Any) -> int | None:
+    """``error.context.itemIndex`` when it is a plain non-negative int, else None."""
+    context = error.get("context") if isinstance(error, Mapping) else None
+    index = context.get("itemIndex") if isinstance(context, Mapping) else None
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        return None
+    return index
+
+
 def parse_error_event(payload: Any) -> ErrorEvent:
     """One Error Trigger item -> ``ErrorEvent``; anything else -> kind ``unrecognised``."""
     if not isinstance(payload, Mapping):
@@ -132,6 +148,7 @@ def parse_error_event(payload: Any) -> ErrorEvent:
             node=error_node or _text(execution.get("lastNodeExecuted")),
             message=message,
             http_code=http_code,
+            item_index=_item_index(execution.get("error")),
         )
     if isinstance(trigger, Mapping):
         message, error_node, http_code = _error_message(trigger.get("error"))
@@ -294,6 +311,8 @@ def format_alert(event: ErrorEvent, decision: AlertDecision | None = None) -> st
             f"(workflow: {event.workflow_name}). Open the error workflow's executions."
         )
     where = f" at node '{event.node}'" if event.node else ""
+    if event.item_index is not None:
+        where += f" on input item {event.item_index + 1} (index {event.item_index})"
     status = f" (HTTP {event.http_code})" if event.http_code else ""
     lines = [f"{tag}n8n: '{event.workflow_name}' failed{where}{status}: {event.message}"]
     if event.kind == "trigger":
@@ -308,7 +327,8 @@ def format_alert(event: ErrorEvent, decision: AlertDecision | None = None) -> st
         lines.append(f"{run}{mode}{retry}: {event.url or '(no url)'}")
         lines.append(
             "The link opens only if the workflow saves failed executions. "
-            "This alert names no lead: per-lead failures are in GET /v1/dlq."
+            "This alert names no lead: per-lead failures are in GET /v1/dlq "
+            "(the item number is the node's input position in that execution)."
         )
     if decision is not None and decision.suppressed_since_last:
         since = decision.previous_sent_at or decision.first_seen_at

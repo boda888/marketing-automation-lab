@@ -93,6 +93,46 @@ def test_emails_are_masked_and_long_messages_cut():
     assert len(long) == MAX_MESSAGE and long.endswith("…")
 
 
+LIVE_ITEM = json.loads((ROOT / "tests" / "data" / "n8n-2.49.9-error-item.json").read_text())
+
+
+def test_live_n8n_item_names_the_failing_input_position_but_no_lead():
+    # Captured from n8n 2.49.9: input item 3 of 4 answered 500 (research R9 2026-12-16).
+    ev = parse_error_event(LIVE_ITEM)
+    assert ev.kind == "execution" and ev.node == "Push" and ev.http_code == "500"
+    assert ev.item_index == 2 and ev.mode == "webhook" and ev.execution_id == "18"
+    text = format_alert(ev)
+    assert "failed at node 'Push' on input item 3 (index 2) (HTTP 500)" in text
+    assert "127.0.0.1:8099" not in text  # the request URI is not echoed
+    assert "jsonBody" not in text and "headers" not in text
+
+
+def test_request_body_and_inline_secrets_in_the_item_never_reach_the_alert(log):
+    payload = json.loads(json.dumps(LIVE_ITEM))
+    error = payload["execution"]["error"]
+    error["context"]["request"]["body"] = {"email": "ana.ruiz@northwind.example", "first": "Ana"}
+    error["node"]["parameters"]["headerParameters"] = {
+        "parameters": [{"name": "Authorization", "value": "Bearer FAKE-SECRET-123"}]
+    }
+    ev = parse_error_event(payload)
+    out = json.dumps({"text": format_alert(ev, log.record(ev)), "event": ev.as_dict()})
+    assert "FAKE-SECRET" not in out and "ana.ruiz" not in out and "Ana" not in out
+
+
+def test_item_index_folds_into_one_fingerprint_and_odd_values_are_dropped():
+    first, other = (json.loads(json.dumps(LIVE_ITEM)) for _ in range(2))
+    other["execution"]["error"]["context"]["itemIndex"] = 40
+    assert fingerprint(parse_error_event(first)) == fingerprint(parse_error_event(other))
+    for odd in (-1, True, "2", 1.5, None):
+        payload = json.loads(json.dumps(LIVE_ITEM))
+        payload["execution"]["error"]["context"]["itemIndex"] = odd
+        ev = parse_error_event(payload)
+        assert ev.item_index is None and "input item" not in format_alert(ev)
+    payload = json.loads(json.dumps(LIVE_ITEM))
+    payload["execution"]["error"]["context"] = "not a mapping"
+    assert parse_error_event(payload).item_index is None
+
+
 @pytest.mark.parametrize("payload", [None, [], "boom", {"workflow": {"name": "w"}}, {"x": 1}])
 def test_odd_payloads_never_raise_and_are_always_sent(payload, log):
     ev = parse_error_event(payload)

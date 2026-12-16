@@ -45,7 +45,7 @@ from .retry import (
 )
 from .watchdog import UnknownWatch, WatchAlert, Watchdog, WatchStatus
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "UnknownWatch",
