@@ -106,7 +106,7 @@ def test_parse_started_and_ended():
 
 
 def test_parse_ignores_other_events_and_refuses_bad_payloads():
-    assert parse_ai_voice(ai("ai_voice_agent.summary")) is None
+    assert parse_ai_voice({"event": "ai_voice_agent.other"}) is None
     assert parse_ai_voice({"event": "call.ended"}) is None
     bad = ai("ai_voice_agent.started")
     bad["data"]["call_id"] = "9001"
@@ -244,7 +244,8 @@ def test_ignored_unmatched_and_auth(store):
     assert post(client, ai("ai_voice_agent.started", token="nope")).status_code == 401
     other = post(client, ai("ai_voice_agent.started", agent="inbound")).json()
     assert other == {"action": "ignored", "reason": "another AI voice agent"}
-    assert post(client, ai("ai_voice_agent.summary")).json()["action"] == "ignored"
+    other_event = post(client, {**ai("ai_voice_agent.started"), "event": "ai_voice_agent.x"})
+    assert other_event.json()["action"] == "ignored"
     assert post(client, ai("ai_voice_agent.started", number=P2)).json()["action"] == "unmatched"
     bad = ai("ai_voice_agent.started")
     bad["data"]["created_at"] = "yesterday"

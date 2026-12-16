@@ -241,15 +241,16 @@ curl -X POST localhost:8000/v1/calls/voice/attempts/vc_.../resolve -H "Authoriza
   409 when the attempt already has an answer or a send is claimed (the server's clock
   decides, not the caller's), 422 for a resolution that makes no sense.
 
-**AI-voice webhooks** (`calls.voice_intake`, 0.0.15): subscribe the same Aircall webhook
-to `ai_voice_agent.started` + `ai_voice_agent.ended`; they reach
+**AI-voice webhooks** (`calls.voice_intake`, 0.0.15–0.0.16): subscribe the same Aircall webhook
+to `ai_voice_agent.started` + `.ended` + `.escalated` + `.summary`; they reach
 `POST /v1/calls/aircall/webhook` with the same body `token` check as dispositions.
 
 - Join: an attempt already holding the event's `call_id`, else the **one** open attempt
   (queued / in_progress / outcome_unknown, no call id yet) for `external_caller_number`
   whose lifetime covers the call's `started_at` (±5 min). None -> `unmatched`; two or more
   -> `needs_review`, never a guess. Another agent's call (e.g. an inbound agent) ->
-  `ignored`; `escalated` / `summary` events -> `ignored` for now.
+  `ignored`. `escalated` / `summary` carry no number in the model, so they join by
+  `call_id` only (one arriving before `started` / `ended` -> `unmatched`).
 - `started` -> attempt `in_progress` with `call_id`; it also adopts an `outcome_unknown`
   attempt (the webhook proves the call exists). `ended` -> attempt `completed` with
   `end_reason`, and the task outcome from `CALLS_VOICE_END_REASON_MAP` (JSON
@@ -265,12 +266,31 @@ to `ai_voice_agent.started` + `ai_voice_agent.ended`; they reach
   Aircall redelivers after the dispatch has committed its answer (otherwise the dispatch
   would write over the webhook's state).
 
-Payload fields come from the `aircall-api` 2.1.0 `AIVoiceAgent` model (read 2026-12-15);
+- `summary` (0.0.16): `extracted_data` (answers to the agent's intake questions) through
+  `CALLS_VOICE_SUMMARY_MAP` (JSON `{field: {answer: outcome}}`, outcomes only `meeting` /
+  `not_interested` / `do_not_call`, e.g. `{"book_meeting": {"yes": "meeting"},
+  "do_not_call": {"true": "do_not_call"}}`; names and answers case-insensitive, booleans as
+  `true` / `false`). `do_not_call` anywhere wins and also closes a task reassigned to a
+  person; `meeting` / `not_interested` close the task only while it is open on the voice
+  rep (two different ones -> `needs_review`). Heard after the end reason closed the task
+  with a weaker outcome (`connected`) -> `stopped`: the lead is stopped (no new task ever)
+  and the sequence hint is `stop`, the closed task's outcome is kept. No map / no mapped
+  answer -> `recorded`. Only answer **keys** are echoed (`answer_keys`): values can be a
+  name or an e-mail.
+- `escalated` (0.0.16): `escalation_reason` (trimmed, <= 200 chars) is kept on the attempt
+  and listed by `GET /v1/calls/voice/attempts`; the task is untouched — the person who
+  took the call tags it and `call.tagged` decides.
+
+Payload fields come from the `aircall-api` 2.1.0 `AIVoiceAgent` model (read 2026-12-15 and
+2026-12-16: `extracted_data: dict | None`, summary only; `escalation_reason: str | None`,
+escalated only). Aircall's Zapier help article (seen only as a search summary) shows the
+answers as a list ("Data Extracted Data Answer"), so a live payload may nest them: a
+non-object `extracted_data` is `rejected`, never guessed at;
 the joining assumption that the webhook's `ai_voice_agent_id` equals the `{agent_id}` used
 to create the call is unconfirmed. Never run against a live delivery.
 
-Not yet: `escalated` / `summary` events (`extracted_data` could carry a booked meeting),
-Retell / Vapi / ElevenLabs / Bland providers. The dispatch tick was never run against a
+Not yet: a summary or escalation that arrives before the call id is known is not held
+for a later join; Retell / Vapi / ElevenLabs / Bland providers. The dispatch tick was never run against a
 live Aircall account.
 
 ### Leased hold on the e-mail step (`calls.hold`)

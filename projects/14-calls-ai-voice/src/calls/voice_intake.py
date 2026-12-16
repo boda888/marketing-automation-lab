@@ -1,4 +1,4 @@
-"""Aircall `ai_voice_agent.started` / `.ended` webhooks -> the voice attempt and its task.
+"""Aircall `ai_voice_agent.*` webhooks -> the voice attempt and its task.
 
 Payload as the `aircall-api` 2.1.0 client models it (`models/ai_voice_agent.py`
 `AIVoiceAgent`, read 2026-12-03 and 2026-12-15; developer.aircall.io does not resolve from the
@@ -29,6 +29,27 @@ the voice tick does not redial it (the attempt is completed), a person posts the
 No default map is shipped: what `answered` means for an outbound agent call (a
 conversation? a pick-up by voicemail?) is not documented in anything the lab could open.
 
+`ai_voice_agent.summary` carries `extracted_data` — the answers to the agent's intake
+questions (a dict in the client model; the field names are whatever the account's agent
+asks, so nothing is assumed). A configured `SummaryMap` turns answers into one of the
+*stop* outcomes `meeting` / `not_interested` / `do_not_call`:
+
+- `do_not_call` heard anywhere in the answers wins over everything (a lead who asked not to
+  be called is never called again, whatever else they said); it closes an open task even
+  when the task was reassigned to a person, and stops the lead when the task is closed
+  already (by the `ended` end reason, typically with a weaker `connected`);
+- `meeting` / `not_interested` close the task only while it is open and on the voice rep;
+  two different ones -> `needs_review`; heard after the task closed with a weaker outcome,
+  the lead is stopped (`stopped`) but the closed task's outcome is not rewritten;
+- no map, no answers or no mapped answer -> `recorded` (the attempt and task are untouched).
+Only the answer *keys* are echoed in the stored result: values may be a name or an e-mail.
+
+`ai_voice_agent.escalated` keeps `escalation_reason` on the attempt as evidence and touches
+nothing else: the person who took the call tags it, and `call.tagged` decides the outcome.
+Neither event carries `external_caller_number` in the model, so both join by `call_id`
+only — one that arrives before `started` / `ended` gave the attempt its call id is
+`unmatched` (a known gap: no number to fall back on).
+
 Final attempt states never move back, so an out-of-order `started` after `ended` changes
 nothing but is still matched by call id (`stale`). A webhook for an attempt whose send is
 claimed right now is `claimed`: nothing is written and the route answers 409 so Aircall
@@ -44,10 +65,17 @@ from typing import Any
 
 from calls.dispositions import CALLBACK, PayloadError, TagMap, _unix
 from calls.phone import normalise_phone
-from calls.tasks import TaskEngine, TransitionError
+from calls.tasks import OUTCOMES, TaskEngine, TransitionError
 from calls.voice import FINAL_STATES, VoiceAttempt, apply_status
 
-VOICE_EVENTS = ("ai_voice_agent.started", "ai_voice_agent.ended")
+VOICE_EVENTS = (
+    "ai_voice_agent.started",
+    "ai_voice_agent.ended",
+    "ai_voice_agent.escalated",
+    "ai_voice_agent.summary",
+)
+SUMMARY_OUTCOMES = ("meeting", "not_interested", "do_not_call")
+MAX_REASON = 200
 END_REASONS = ("answered", "escalated", "disconnected", "caller_hung_up")
 MATCHABLE_STATES = ("queued", "in_progress", "outcome_unknown")
 SKEW = timedelta(minutes=5)
@@ -66,15 +94,79 @@ class EndReasonMap(TagMap):
         return self.by_name.get(reason.casefold()) if reason else None
 
 
+def _answer_text(value: Any) -> str | None:
+    """An intake answer as a comparable string; lists, objects and blanks -> None."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float | str):
+        text = str(value).strip().casefold()
+        return text or None
+    return None
+
+
+class SummaryMap:
+    """`extracted_data` answers -> a stop outcome. Config: `{field: {answer: outcome}}`,
+    e.g. `{"book_meeting": {"yes": "meeting"}, "interested": {"no": "not_interested"},
+    "do_not_call": {"true": "do_not_call"}}`. Field names and answers compare trimmed and
+    case-insensitively; booleans compare as `true` / `false`."""
+
+    def __init__(self, mapping: Mapping[str, Mapping[str, str]]) -> None:
+        self.rules: dict[str, dict[str, str]] = {}
+        for field_name, answers in mapping.items():
+            key = field_name.strip().casefold()
+            if not key or not isinstance(answers, Mapping) or not answers:
+                raise ValueError(f"field {field_name!r} needs a non-empty answer map")
+            if key in self.rules:
+                raise ValueError(f"field {field_name!r} given twice")
+            rule: dict[str, str] = {}
+            for answer, outcome in answers.items():
+                if outcome not in SUMMARY_OUTCOMES:
+                    raise ValueError(
+                        f"{field_name!r}={answer!r} maps to {outcome!r}; "
+                        f"expected one of {SUMMARY_OUTCOMES}"
+                    )
+                text = _answer_text(answer)
+                if text is None:
+                    raise ValueError(f"empty answer for field {field_name!r}")
+                if rule.get(text, outcome) != outcome:
+                    raise ValueError(f"{field_name!r}={answer!r} maps to two outcomes")
+                rule[text] = outcome
+            self.rules[key] = rule
+
+    def outcomes(self, answers: Mapping[str, Any]) -> set[str]:
+        found = set()
+        for name, value in answers.items():
+            rule = self.rules.get(str(name).strip().casefold())
+            text = _answer_text(value)
+            if rule is not None and text is not None and text in rule:
+                found.add(rule[text])
+        return found
+
+    def outcome(self, answers: Mapping[str, Any] | None) -> tuple[str | None, str]:
+        """(outcome, "") or (None, why). `do_not_call` beats every other answer."""
+        if not answers:
+            return None, "no answers"
+        found = self.outcomes(answers)
+        if "do_not_call" in found:
+            return "do_not_call", ""
+        if len(found) > 1:
+            return None, "conflicting answers: " + ", ".join(sorted(found))
+        if not found:
+            return None, "no mapped answer"
+        return found.pop(), ""
+
+
 @dataclass(frozen=True)
 class VoiceCallEvent:
-    event: str  # "started" | "ended"
+    event: str  # "started" | "ended" | "escalated" | "summary"
     call_id: str
     agent_id: str
     number: str | None  # E.164, or None when absent / not a usable number
     started_at: datetime
     at: datetime  # ended_at for `ended`, else started_at
     end_reason: str | None = None
+    escalation_reason: str | None = None
+    answers: Mapping[str, Any] | None = None  # summary: extracted_data
 
     @property
     def key(self) -> str:
@@ -82,8 +174,8 @@ class VoiceCallEvent:
 
 
 def parse_ai_voice(payload: Mapping[str, Any]) -> VoiceCallEvent | None:
-    """The call in an `ai_voice_agent.started` / `.ended` event; `None` for other events
-    (`escalated` / `summary` are not consumed yet). Raises `PayloadError`."""
+    """The call in an `ai_voice_agent.*` event; `None` for other events. Raises
+    `PayloadError`."""
     event = payload.get("event")
     if event not in VOICE_EVENTS:
         return None
@@ -108,6 +200,18 @@ def parse_ai_voice(payload: Mapping[str, Any]) -> VoiceCallEvent | None:
         if raw_reason is not None and not isinstance(raw_reason, str):
             raise PayloadError("data.call_end_reason must be a string")
         reason = raw_reason.strip() or None if raw_reason else None
+    escalation = None
+    answers = None
+    if kind == "escalated":
+        raw = data.get("escalation_reason")
+        if raw is not None and not isinstance(raw, str):
+            raise PayloadError("data.escalation_reason must be a string")
+        escalation = (raw or "").strip()[:MAX_REASON] or None
+    elif kind == "summary":
+        raw = data.get("extracted_data")
+        if raw is not None and not isinstance(raw, Mapping):
+            raise PayloadError("data.extracted_data must be an object")
+        answers = dict(raw) if raw else None
     return VoiceCallEvent(
         event=kind,
         call_id=str(call_id),
@@ -116,6 +220,8 @@ def parse_ai_voice(payload: Mapping[str, Any]) -> VoiceCallEvent | None:
         started_at=started,
         at=at,
         end_reason=reason,
+        escalation_reason=escalation,
+        answers=answers,
     )
 
 
@@ -148,9 +254,11 @@ def apply_voice_event(
     engine: TaskEngine,
     voice_rep: str,
     end_map: EndReasonMap | None,
+    summary_map: SummaryMap | None = None,
 ) -> dict[str, Any]:
-    """Move the matched attempt (in place) and, on `ended`, its task. Returns a JSON-safe
-    result whose `action` is one of: recorded, stale, applied, callback, needs_review, late."""
+    """Move the matched attempt (in place) and, on `ended` / `summary`, its task. Returns a
+    JSON-safe result whose `action` is one of: recorded, stale, applied, callback,
+    needs_review, late, escalated, stopped."""
     base: dict[str, Any] = {
         "call_id": event.call_id,
         "event": event.event,
@@ -158,6 +266,16 @@ def apply_voice_event(
         "lead_id": attempt.lead_id,
         "idempotency_key": attempt.idempotency_key,
     }
+    if event.event == "summary":
+        return _apply_summary(event, attempt, engine, voice_rep, summary_map, base)
+    if event.event == "escalated":
+        attempt.escalation_reason = event.escalation_reason
+        return {
+            **base,
+            "action": "escalated",
+            "escalation_reason": event.escalation_reason,
+            "attempt_state": attempt.state,
+        }
     if attempt.state in FINAL_STATES:
         if attempt.call_id is None:
             attempt.call_id = event.call_id
@@ -198,7 +316,48 @@ def apply_voice_event(
     }
 
 
+def _apply_summary(
+    event: VoiceCallEvent,
+    attempt: VoiceAttempt,
+    engine: TaskEngine,
+    voice_rep: str,
+    summary_map: SummaryMap | None,
+    base: dict[str, Any],
+) -> dict[str, Any]:
+    base = {**base, "answer_keys": sorted(str(k) for k in event.answers or {})}
+    if summary_map is None:
+        return {**base, "action": "recorded", "reason": "no summary map"}
+    outcome, why = summary_map.outcome(event.answers)
+    task = engine.tasks.get(attempt.task_id)
+    if outcome is None:
+        action = "needs_review" if why.startswith("conflicting") else "recorded"
+        return {**base, "action": action, "reason": why}
+    base["outcome"] = outcome
+    if task is None:
+        return {**base, "action": "needs_review", "reason": "attempt's task not found"}
+    if not task.is_open:
+        if task.outcome in SUMMARY_OUTCOMES or engine.stop_reason(task.lead_id):
+            return {**base, "action": "late", "task_state": task.state}
+        engine.stop_lead(task.lead_id, f"ai voice summary {outcome}")
+        return {
+            **base,
+            "action": "stopped",
+            "sequence_hint": OUTCOMES[outcome],
+            "task_state": task.state,
+            "task_outcome": task.outcome,
+        }
+    if task.rep_id != voice_rep and outcome != "do_not_call":
+        return {**base, "action": "needs_review", "reason": "task no longer on the voice rep"}
+    try:
+        hint = engine.complete(task.task_id, outcome, event.at)
+    except TransitionError as exc:
+        return {**base, "action": "needs_review", "reason": str(exc)}
+    return {**base, "action": "applied", "sequence_hint": hint, "task_state": task.state}
+
+
 __all__ = [
+    "SUMMARY_OUTCOMES",
+    "SummaryMap",
     "END_REASONS",
     "EndReasonMap",
     "VOICE_EVENTS",

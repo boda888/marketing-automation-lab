@@ -24,7 +24,7 @@
                                             call_id?, provider_status?} -> a person's answer for
                                             an ``outcome_unknown`` attempt (no SQL needed)
 ``POST /v1/calls/aircall/webhook``          Aircall `call.tagged` / `call.ended` -> outcome;
-                                            `ai_voice_agent.started` / `.ended` -> voice
+                                            `ai_voice_agent.*` -> voice
                                             attempt + task (`calls.voice_intake`)
                                             (body `token`, not the bearer token)
 ``GET  /healthz``
@@ -74,7 +74,7 @@ from .ticklock import TickBusy
 from .transport import UrllibTransport
 from .voice import ATTEMPT_STATES, RESOLUTIONS, ResolveConflict, VoiceDispatcher
 from .voice_batch import DEFAULT_LIMIT, MAX_LIMIT, attempt_json, dispatch_due
-from .voice_intake import EndReasonMap, parse_ai_voice
+from .voice_intake import EndReasonMap, SummaryMap, parse_ai_voice
 
 MAX_ITEMS = 1_000
 MAX_QUEUE_ENTRIES = 5_000
@@ -216,6 +216,7 @@ def create_app(
     voice: VoiceDispatcher | None = None,
     voice_rep: str | None = None,
     end_reasons: EndReasonMap | None = None,
+    summary_map: SummaryMap | None = None,
 ) -> FastAPI:
     if sync is not None and store.path == ":memory:":
         raise ValueError("the queue-sync route needs a database file for its tick lock")
@@ -223,6 +224,8 @@ def create_app(
         raise ValueError("voice dispatch needs both a dispatcher and a voice_rep")
     if end_reasons is not None and voice is None:
         raise ValueError("an end-reason map needs AI voice (dispatcher + voice_rep)")
+    if summary_map is not None and voice is None:
+        raise ValueError("a summary map needs AI voice (dispatcher + voice_rep)")
     if voice_rep and sync is not None:
         if voice_rep in sync.user_ids:
             # the queue sync would put the same tasks in a human dialer queue: rung twice
@@ -477,7 +480,7 @@ def create_app(
         if event.agent_id != voice.agent_id:
             return {"action": "ignored", "reason": "another AI voice agent"}
         first, result = store.apply_voice_webhook(
-            event, voice.provider.name, voice_rep, end_reasons, datetime.now(UTC)
+            event, voice.provider.name, voice_rep, end_reasons, datetime.now(UTC), summary_map
         )
         if result.get("action") == "claimed":
             raise HTTPException(409, "a send for this attempt is in progress; redeliver")
@@ -530,6 +533,12 @@ def app_from_env() -> FastAPI:
             raise RuntimeError("CALLS_VOICE_END_REASON_MAP is set but AI voice is not")
         hours = float(os.environ.get("CALLS_CALLBACK_AFTER_HOURS", "24"))
         end_reasons = EndReasonMap(json.loads(raw_end), timedelta(hours=hours))
+    summary_map = None
+    raw_summary = os.environ.get("CALLS_VOICE_SUMMARY_MAP", "").strip()
+    if raw_summary:
+        if voice is None:
+            raise RuntimeError("CALLS_VOICE_SUMMARY_MAP is set but AI voice is not")
+        summary_map = SummaryMap(json.loads(raw_summary))
     return create_app(
         CallStore(path),
         api_token=token,
@@ -539,4 +548,5 @@ def app_from_env() -> FastAPI:
         voice=voice,
         voice_rep=voice_rep,
         end_reasons=end_reasons,
+        summary_map=summary_map,
     )

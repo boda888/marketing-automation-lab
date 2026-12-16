@@ -318,6 +318,17 @@ class TaskEngine:
             self._stopped[task.lead_id] = f"call outcome {outcome}"
         return OUTCOMES[outcome]
 
+    def stop_lead(self, lead_id: str, reason: str) -> bool:
+        """Record a stop fact heard after the lead's task closed (an AI-voice summary that
+        says do-not-call after the end reason already closed the task). No new task is
+        ever opened for the lead again. Returns False if it was already stopped."""
+        if not reason:
+            raise ValueError("reason required")
+        if lead_id in self._stopped:
+            return False
+        self._stopped[lead_id] = reason
+        return True
+
     def schedule_callback(self, task_id: str, at: datetime, callback_at: datetime) -> CallTask:
         """Rep tried and wants another go later. Past the attempt cap the task is closed."""
         task = self._get(task_id)

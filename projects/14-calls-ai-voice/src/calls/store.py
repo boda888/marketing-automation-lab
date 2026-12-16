@@ -61,7 +61,13 @@ from calls.voice import (
     attempt_key,
     resolve_unknown,
 )
-from calls.voice_intake import EndReasonMap, VoiceCallEvent, apply_voice_event, match_attempt
+from calls.voice_intake import (
+    EndReasonMap,
+    SummaryMap,
+    VoiceCallEvent,
+    apply_voice_event,
+    match_attempt,
+)
 
 DEFAULT_CLAIM = timedelta(minutes=2)  # longer than any create-call timeout
 
@@ -182,6 +188,8 @@ def attempt_to_doc(attempt: VoiceAttempt) -> str:
         extra["call_id"] = attempt.call_id
     if attempt.end_reason is not None:
         extra["end_reason"] = attempt.end_reason
+    if attempt.escalation_reason is not None:
+        extra["escalation_reason"] = attempt.escalation_reason
     return json.dumps(
         {
             **extra,
@@ -222,6 +230,7 @@ def attempt_from_doc(doc: str) -> VoiceAttempt:
         confirmed_absent=d.get("confirmed_absent", False),
         call_id=d.get("call_id"),
         end_reason=d.get("end_reason"),
+        escalation_reason=d.get("escalation_reason"),
     )
 
 
@@ -612,6 +621,7 @@ class CallStore:
         voice_rep: str,
         end_map: EndReasonMap | None,
         at: datetime,
+        summary_map: SummaryMap | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         """One `ai_voice_agent.*` webhook in one transaction: dedupe on the event key, match
         the attempt (`calls.voice_intake.match_attempt`), move it and its task, store the
@@ -647,7 +657,7 @@ class CallStore:
                 engine, snapshot = self._load_engine(db)
                 seen_before = set(engine._seen)
                 stopped_before = dict(engine._stopped)
-                result = apply_voice_event(event, attempt, engine, voice_rep, end_map)
+                result = apply_voice_event(event, attempt, engine, voice_rep, end_map, summary_map)
                 self._save_engine(db, engine, snapshot, seen_before, stopped_before)
                 if attempt_to_doc(attempt) != doc:
                     self._upsert_attempt(db, attempt, claim)

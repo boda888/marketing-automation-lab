@@ -122,6 +122,8 @@ class VoiceAttempt:
     # call id only arrives with ai_voice_agent.started / .ended) and why the call ended
     call_id: str | None = None
     end_reason: str | None = None
+    # `ai_voice_agent.escalated`: why the agent handed the call to a person (evidence only)
+    escalation_reason: str | None = None
 
 
 @dataclass(frozen=True)

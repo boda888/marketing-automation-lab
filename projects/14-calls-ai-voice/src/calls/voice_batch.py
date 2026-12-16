@@ -56,6 +56,7 @@ def attempt_json(attempt: VoiceAttempt | None) -> dict[str, Any] | None:
         "confirmed_absent": attempt.confirmed_absent,
         "call_id": attempt.call_id,
         "end_reason": attempt.end_reason,
+        "escalation_reason": attempt.escalation_reason,
     }
 
 
