@@ -22,6 +22,12 @@ later). This module plans that hold so that it can never become a stall:
 
 Everything here is pure planning: `build_request` returns method / path / query / body for
 the sequencer adapter (project 06) to send; nothing is sent from this module.
+
+`HoldBook` is the unit of work around the planner: the holds by sequence ref plus the
+vendor requests queued by this change. `CallStore.holds()` / `engine_and_holds()` write
+both in the same SQLite transaction as the task change (a transactional outbox), so a
+crash can never leave a task opened with its pause lost, or a hold ended with its resume
+lost; a separate relay claims and sends the queued requests (`CallStore.claim_hold_actions`).
 """
 
 from __future__ import annotations
@@ -84,6 +90,62 @@ class HoldReconcile:
     resume: tuple[HoldAction, ...]
     foreign: tuple[SequenceRef, ...]
     missing: tuple[Hold, ...]
+
+
+@dataclass(frozen=True)
+class OutboxItem:
+    """One vendor request queued by a hold change, sent later by a relay.
+
+    `state`: `pending` (not yet confirmed by the vendor; re-sent after a timeout, which is
+    safe because pause / resume / stop set a state rather than add one), `sent` (the vendor
+    answered 2xx) or `failed` (a definitive refusal, or too many unknown attempts: review).
+    """
+
+    id: int | None
+    task_id: str
+    kind: str
+    ref: SequenceRef
+    reason: str
+    request: dict
+    created_at: datetime
+    state: str = "pending"
+    attempts: int = 0
+    last_error: str | None = None
+    sent_at: datetime | None = None
+
+
+class HoldBook:
+    """Holds by sequence ref plus the vendor requests a change queued (not yet stored)."""
+
+    def __init__(self, holds: Iterable[Hold] = ()) -> None:
+        self.holds: dict[SequenceRef, Hold] = {h.ref: h for h in holds}
+        self.queued: list[OutboxItem] = []
+
+    def get(self, ref: SequenceRef) -> Hold | None:
+        return self.holds.get(ref)
+
+    def held_for_task(self, task_id: str) -> list[Hold]:
+        """Holds still `held` for this task (one per vendor + campaign + lead)."""
+        return sorted(
+            (h for h in self.holds.values() if h.task_id == task_id and h.state == "held"),
+            key=lambda h: (h.ref.vendor, h.ref.campaign_id, h.ref.lead_id),
+        )
+
+    def held(self) -> list[Hold]:
+        return [h for h in self.holds.values() if h.state == "held"]
+
+    def apply(self, hold: Hold | None, action: HoldAction, task_id: str, at: datetime) -> None:
+        """Store the planner's answer: the hold (if any) and its vendor request (if any)."""
+        if hold is not None:
+            if hold.ref != action.ref:
+                raise ValueError("hold and action refer to different sequence refs")
+            self.holds[hold.ref] = hold
+        request = build_request(action)
+        if request is not None:
+            self.queued.append(
+                OutboxItem(None, task_id, action.kind, action.ref, action.reason, request,
+                           _aware(at))
+            )  # fmt: skip
 
 
 def _aware(at: datetime) -> datetime:

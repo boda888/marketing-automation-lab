@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.14** (2026-12-15) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.17** (2026-12-17) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -17,7 +17,8 @@ voice-agent dispatch interface (gates before create, the lab's own idempotency k
 create states) with a fake provider and an Aircall AI Voice Agent provider, its attempt
 ledger persisted in the store with a claim committed before every create request, and an
 authenticated `POST /v1/calls/voice/dispatch` tick over the voice rep's tasks, plus routes
-for a person to read the ledger and resolve an `outcome_unknown` attempt without SQL.
+for a person to read the ledger and resolve an `outcome_unknown` attempt without SQL; and
+leased e-mail holds stored with the task change, their vendor requests in an outbox.
 
 ## What exists
 
@@ -331,7 +332,33 @@ planner.reconcile(vendor_paused_refs, holds_by_ref, now)  # resume / foreign / m
     `foreign` and left alone.
   - A hold the vendor does not show as paused is reported as `missing`.
 - Planning only: `build_request` returns method / path / query / body. Nothing is sent from
-  here, and holds are not yet persisted in `CallStore`.
+  `calls.hold`.
+
+**Stored with the task, sent from an outbox (0.0.17).** `HoldBook` collects the planner's
+answers; `CallStore` writes the hold (one row per vendor + campaign + lead) and its vendor
+request in the **same transaction** as the task change, so a crash cannot open a task and
+lose its pause, or end a hold and lose its resume:
+
+```python
+with store.engine_and_holds() as (engine, book):  # one BEGIN IMMEDIATE ... COMMIT
+    task = engine.ingest(event, lead).task
+    hold, action = planner.on_task_open(task.task_id, ref, now, book.get(ref))
+    book.apply(hold, action, task.task_id, now)    # hold row + outbox row (if a request)
+store.expire_holds(planner, now)                   # lapsed leases -> resume queued
+for item in store.claim_hold_actions(now):         # relay: oldest pending request per lead
+    ...send item.request through 06's transport...
+    store.finish_hold_action(item.id, "sent" | "retry" | "failed", now, error)
+```
+
+- **Order per lead:** the relay gets only the oldest `pending` request per sequence ref, so
+  a resume never overtakes its own pause; a claimed head (another relay, lease
+  `DEFAULT_CLAIM`) skips the whole ref until it is answered or the claim lapses.
+- **Unknown answers are re-sent, bounded:** `retry` (timeout / 5xx / 429) keeps the request
+  `pending` — pause / resume / stop set a state, so a second delivery does no harm — until
+  `max_attempts` (5), then `failed`; `failed` is a definitive refusal. `hold_outbox("failed")`
+  is the review list; a late answer for a finished request is refused, never reopens it.
+- `load_holds()` is the snapshot `HoldPlanner.reconcile` compares against the vendor's
+  paused leads. Not yet wired: the API routes and the relay over 06's transport.
 
 ### Persistence (`calls.store`)
 

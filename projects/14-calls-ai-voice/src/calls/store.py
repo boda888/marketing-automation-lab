@@ -35,6 +35,12 @@ The claim is a compare-and-set on the whole stored row, so a webhook status or a
 resolution (`resolve_voice_attempt`) written after a dispatch read the row also makes that
 dispatch answer `in_flight` instead of sending over it.
 
+E-mail holds (`calls.hold`) live in `email_holds`, one row per vendor + campaign + lead;
+the vendor request each hold change needs goes into `hold_outbox` in the same transaction
+(`engine_and_holds()` also covers the task change). A relay claims the oldest pending
+request per lead (`claim_hold_actions`) and records the vendor's answer
+(`finish_hold_action`); nothing here calls a vendor.
+
 The whole state is loaded per transaction. That is fine for thousands of leads; beyond that
 the engine needs per-lead loading, which it does not have yet.
 """
@@ -46,10 +52,12 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from calls.hold import Hold, HoldBook, HoldPlanner, OutboxItem, SequenceRef
 from calls.queue import MapRow, PhoneMap
 from calls.tasks import CallTask, EngagementEvent, TaskEngine, TriggerRules
 from calls.voice import (
@@ -70,6 +78,8 @@ from calls.voice_intake import (
 )
 
 DEFAULT_CLAIM = timedelta(minutes=2)  # longer than any create-call timeout
+HOLD_RESULTS = ("sent", "retry", "failed")
+DEFAULT_MAX_HOLD_ATTEMPTS = 5
 
 
 class ClaimLost(RuntimeError):
@@ -123,6 +133,36 @@ CREATE TABLE IF NOT EXISTS voice_attempts (
 );
 CREATE INDEX IF NOT EXISTS voice_attempts_task ON voice_attempts (task_id);
 CREATE INDEX IF NOT EXISTS voice_attempts_state ON voice_attempts (state);
+CREATE TABLE IF NOT EXISTS email_holds (
+    vendor      TEXT NOT NULL,
+    campaign_id TEXT NOT NULL,
+    lead_id     TEXT NOT NULL,
+    task_id     TEXT NOT NULL,
+    state       TEXT NOT NULL,
+    paused_at   TEXT NOT NULL,
+    expires_at  TEXT NOT NULL,
+    ended_at    TEXT,
+    end_reason  TEXT,
+    PRIMARY KEY (vendor, campaign_id, lead_id)
+);
+CREATE INDEX IF NOT EXISTS email_holds_task ON email_holds (task_id);
+CREATE TABLE IF NOT EXISTS hold_outbox (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    vendor      TEXT NOT NULL,
+    campaign_id TEXT NOT NULL,
+    lead_id     TEXT NOT NULL,
+    task_id     TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    reason      TEXT NOT NULL,
+    request     TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    state       TEXT NOT NULL,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    claim_until REAL,
+    last_error  TEXT,
+    sent_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS hold_outbox_state ON hold_outbox (state, id);
 CREATE TABLE IF NOT EXISTS processed_keys (
     key    TEXT PRIMARY KEY,
     result TEXT NOT NULL
@@ -393,6 +433,184 @@ class CallStore:
             ]
             db.executemany("DELETE FROM lead_events WHERE source = ? AND event_id = ?", old)
         return len(old)
+
+    # -- e-mail holds and their outbox -------------------------------------------------
+    @staticmethod
+    def _load_book(db: sqlite3.Connection) -> HoldBook:
+        rows = db.execute(
+            "SELECT vendor, campaign_id, lead_id, task_id, state, paused_at, expires_at, "
+            "ended_at, end_reason FROM email_holds"
+        )
+        return HoldBook(
+            Hold(task_id, SequenceRef(vendor, campaign, lead), datetime.fromisoformat(paused),
+                 datetime.fromisoformat(expires), state, _dt(ended), reason)
+            for vendor, campaign, lead, task_id, state, paused, expires, ended, reason in rows
+        )  # fmt: skip
+
+    @staticmethod
+    def _save_book(db: sqlite3.Connection, book: HoldBook, before: dict) -> None:
+        db.executemany(
+            "INSERT INTO email_holds (vendor, campaign_id, lead_id, task_id, state, paused_at, "
+            "expires_at, ended_at, end_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (vendor, campaign_id, lead_id) DO UPDATE SET "
+            "task_id = excluded.task_id, state = excluded.state, paused_at = excluded.paused_at, "
+            "expires_at = excluded.expires_at, ended_at = excluded.ended_at, "
+            "end_reason = excluded.end_reason",
+            [
+                (h.ref.vendor, h.ref.campaign_id, h.ref.lead_id, h.task_id, h.state,
+                 h.paused_at.isoformat(), h.expires_at.isoformat(), _iso(h.ended_at),
+                 h.end_reason)
+                for ref, h in book.holds.items()
+                if before.get(ref) != h
+            ],
+        )  # fmt: skip
+        ids = []
+        for item in book.queued:
+            cur = db.execute(
+                "INSERT INTO hold_outbox (vendor, campaign_id, lead_id, task_id, kind, reason, "
+                "request, created_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+                (item.ref.vendor, item.ref.campaign_id, item.ref.lead_id, item.task_id,
+                 item.kind, item.reason, json.dumps(item.request, sort_keys=True),
+                 item.created_at.isoformat()),
+            )  # fmt: skip
+            ids.append(cur.lastrowid)
+        book.queued = [replace(item, id=i) for item, i in zip(book.queued, ids, strict=True)]
+
+    @contextmanager
+    def holds(self) -> Iterator[HoldBook]:
+        """Hand out the holds; write changed holds and queued vendor requests on exit."""
+        with self._write() as db:
+            book = self._load_book(db)
+            before = dict(book.holds)
+            yield book
+            self._save_book(db, book, before)
+
+    @contextmanager
+    def engine_and_holds(self) -> Iterator[tuple[TaskEngine, HoldBook]]:
+        """Task change and hold change in one transaction: both written, or neither."""
+        with self._write() as db:
+            engine, snapshot = self._load_engine(db)
+            seen_before = set(engine._seen)
+            stopped_before = dict(engine._stopped)
+            book = self._load_book(db)
+            before = dict(book.holds)
+            yield engine, book
+            self._save_engine(db, engine, snapshot, seen_before, stopped_before)
+            self._save_book(db, book, before)
+
+    def load_holds(self) -> HoldBook:
+        """Read-only snapshot (e.g. for `HoldPlanner.reconcile`); changes are not saved."""
+        with self._write() as db:
+            return self._load_book(db)
+
+    def expire_holds(self, planner: HoldPlanner, now: datetime) -> list[OutboxItem]:
+        """Release every hold whose lease ran out and queue its resume, in one transaction."""
+        with self.holds() as book:
+            for hold, action in planner.expire(book.held(), now):
+                book.apply(hold, action, hold.task_id, now)
+        return book.queued
+
+    @staticmethod
+    def _outbox_item(row: tuple) -> OutboxItem:
+        (id_, vendor, campaign, lead, task_id, kind, reason, request, created, state, attempts,
+         last_error, sent_at) = row  # fmt: skip
+        return OutboxItem(
+            id_, task_id, kind, SequenceRef(vendor, campaign, lead), reason, json.loads(request),
+            datetime.fromisoformat(created), state, attempts, last_error, _dt(sent_at),
+        )  # fmt: skip
+
+    _OUTBOX_COLS = (
+        "id, vendor, campaign_id, lead_id, task_id, kind, reason, request, created_at, state, "
+        "attempts, last_error, sent_at"
+    )
+
+    def hold_outbox(self, state: str | None = None) -> list[OutboxItem]:
+        """Queued vendor requests in order, optionally by state (`failed` = review)."""
+        sql = f"SELECT {self._OUTBOX_COLS} FROM hold_outbox"
+        args: tuple = ()
+        if state is not None:
+            sql, args = sql + " WHERE state = ?", (state,)
+        with self._write() as db:
+            return [self._outbox_item(r) for r in db.execute(sql + " ORDER BY id", args)]
+
+    def claim_hold_actions(
+        self, now: datetime, limit: int = 50, *, claim: timedelta = DEFAULT_CLAIM
+    ) -> list[OutboxItem]:
+        """Claim requests to send now: only the **oldest** pending request per sequence ref.
+
+        Order per lead matters (a pause sent after its own resume would leave the lead
+        paused), so a later request waits until the one before it is `sent` or `failed`, and
+        a ref whose head is claimed by another relay is skipped. Each claim counts an
+        attempt and lasts until `now + claim`; a relay that dies leaves it to expire.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        if limit < 1 or claim <= timedelta(0):
+            raise ValueError("limit and claim must be positive")
+        ts, until = now.timestamp(), (now + claim).timestamp()
+        with self._write() as db:
+            heads: dict[tuple[str, str, str], tuple] = {}
+            for row in db.execute(
+                f"SELECT {self._OUTBOX_COLS}, claim_until FROM hold_outbox "
+                "WHERE state = 'pending' ORDER BY id"
+            ):
+                heads.setdefault((row[1], row[2], row[3]), row)
+            due = sorted(
+                (r for r in heads.values() if r[-1] is None or r[-1] <= ts), key=lambda r: r[0]
+            )[:limit]
+            db.executemany(
+                "UPDATE hold_outbox SET claim_until = ?, attempts = attempts + 1 WHERE id = ?",
+                [(until, r[0]) for r in due],
+            )
+        return [replace(self._outbox_item(r[:-1]), attempts=r[10] + 1) for r in due]
+
+    def finish_hold_action(
+        self,
+        item_id: int,
+        result: str,
+        at: datetime,
+        error: str | None = None,
+        *,
+        max_attempts: int = DEFAULT_MAX_HOLD_ATTEMPTS,
+    ) -> OutboxItem:
+        """Record what the vendor said about a claimed request.
+
+        - `sent`: 2xx -> done;
+        - `retry`: timeout / 5xx / 429 — unknown whether it landed; it stays `pending` and is
+          claimable again (pause / resume / stop are state-setting, so a re-send is safe)
+          until `max_attempts`, then `failed`;
+        - `failed`: a definitive refusal (e.g. 404 lead not in campaign) -> review.
+
+        Raises `KeyError` for an unknown id and `ValueError` for a request that is no longer
+        pending (a late answer must not reopen a finished request).
+        """
+        if result not in HOLD_RESULTS:
+            raise ValueError(f"unknown result {result!r}; expected one of {HOLD_RESULTS}")
+        if at.tzinfo is None or at.utcoffset() is None:
+            raise ValueError("at must be timezone-aware")
+        with self._write() as db:
+            row = db.execute(
+                "SELECT state, attempts FROM hold_outbox WHERE id = ?", (item_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(item_id)
+            if row[0] != "pending":
+                raise ValueError(f"outbox item {item_id} is already {row[0]}")
+            if result == "sent":
+                state, sent_at = "sent", at.isoformat()
+            elif result == "retry" and row[1] < max_attempts:
+                state, sent_at = "pending", None
+            else:
+                state, sent_at = "failed", None
+            db.execute(
+                "UPDATE hold_outbox SET state = ?, claim_until = NULL, last_error = ?, "
+                "sent_at = ? WHERE id = ?",
+                (state, error, sent_at, item_id),
+            )
+            out = db.execute(
+                f"SELECT {self._OUTBOX_COLS} FROM hold_outbox WHERE id = ?", (item_id,)
+            ).fetchone()
+        return self._outbox_item(out)
 
     # -- phone map -------------------------------------------------------------------
     @staticmethod
