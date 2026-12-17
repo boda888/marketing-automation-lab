@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.17** (2026-12-17) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.18** (2026-12-17) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -18,7 +18,8 @@ create states) with a fake provider and an Aircall AI Voice Agent provider, its 
 ledger persisted in the store with a claim committed before every create request, and an
 authenticated `POST /v1/calls/voice/dispatch` tick over the voice rep's tasks, plus routes
 for a person to read the ledger and resolve an `outcome_unknown` attempt without SQL; and
-leased e-mail holds stored with the task change, their vendor requests in an outbox.
+leased e-mail holds stored with the task change, their vendor requests in an outbox that
+the API opens, ends and hands to a relay.
 
 ## What exists
 
@@ -358,7 +359,23 @@ for item in store.claim_hold_actions(now):         # relay: oldest pending reque
   `max_attempts` (5), then `failed`; `failed` is a definitive refusal. `hold_outbox("failed")`
   is the review list; a late answer for a finished request is refused, never reopens it.
 - `load_holds()` is the snapshot `HoldPlanner.reconcile` compares against the vendor's
-  paused leads. Not yet wired: the API routes and the relay over 06's transport.
+  paused leads.
+
+**Through the API (0.0.18).** Holds are off unless `CALLS_HOLD_CAMPAIGNS` is set
+(comma-separated campaign ids, or `*`; `CALLS_HOLD_LEASE_HOURS` 48,
+`CALLS_HOLD_RESUME_DELAY_DAYS` 0). Then:
+
+- an events item may carry `sequence: {vendor, campaign_id, lead_id}`; a `created` or
+  `appended` task holds that campaign (`hold` in the decision says `pause` or why not);
+- the outcome route ends every hold the task placed (a meeting after the lease ran out
+  still stops the lead in that campaign) and lists them in `holds`;
+- a stop fact (`cancelled` decision) ends the task's holds with no vendor request;
+- the relay (an n8n schedule, not shipped yet) calls `POST /v1/calls/holds/expire`, then
+  `POST /v1/calls/holds/outbox/claim`, sends each `request` with the sequencer's
+  credentials and posts `sent` / `retry` / `failed` to `…/outbox/{id}/result`.
+
+Not wired yet: outcomes from Aircall tags and AI-voice summaries (the lease still ends those
+holds), and the vendor's paused-leads read for `reconcile`.
 
 ### Persistence (`calls.store`)
 
@@ -393,7 +410,7 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
 |---|---|
 | `POST /v1/calls/events` | `{items: [{event, lead}]}` (≤ 1000) → one decision per item (`created`, `appended`, `cancelled`, `skipped`, `duplicate_event`, …) plus `rejected` items (naive time, unknown kind, lead id mismatch) and `counts`; the valid items are ingested in one transaction |
 | `GET /v1/calls/tasks` / `/{task_id}` | tasks filtered by `state`, `rep_id`, `lead_id` |
-| `POST /v1/calls/tasks/{id}/outcome` | `{outcome, at}` → task + `sequence_hint` (`stop` / `continue`) |
+| `POST /v1/calls/tasks/{id}/outcome` | `{outcome, at}` → task + `sequence_hint` (`stop` / `continue`) + `holds` ended (resume / stop queued) |
 | `POST /v1/calls/tasks/{id}/callback` | `{at, callback_at}` (past the attempt cap the task closes as `max_attempts`) |
 | `POST /v1/calls/tasks/{id}/reassign` | `{rep_id, at}` |
 | `POST /v1/calls/queue/plan` | `{as_of, queues: {rep: [{id, number, called, created_at}]}}` → `released` (due callbacks moved back to CALL) and the plan: `add`, `remove` (with reason), `map_upserts`, `conflicts`, `awaiting_outcome`, `foreign` |
@@ -401,6 +418,11 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
 | `POST /v1/calls/queue/sync` | `{as_of?}` → one Aircall Power Dialer tick (the CLI's report, `counts` included); 409 while another tick holds the lock; 503 until the Aircall sync is configured |
 | `POST /v1/calls/voice/dispatch` | `{as_of?, limit?, contexts?}` → one AI-voice tick (see above); 503 until voice is configured |
 | `GET /v1/calls/voice/attempts` | `?state=&limit=` → the voice attempt ledger with `claimed` per row |
+| `GET /v1/calls/holds` | `?state=&task_id=` → stored e-mail holds; 503 while holds are off |
+| `GET /v1/calls/holds/outbox` | `?state=pending\|sent\|failed&limit=` → queued vendor requests (`failed` = review) |
+| `POST /v1/calls/holds/expire` | `{as_of?}` → lapsed leases released, resumes queued |
+| `POST /v1/calls/holds/outbox/claim` | `{limit?}` → requests to send now: oldest pending per lead, claimed for 2 min by the server's clock |
+| `POST /v1/calls/holds/outbox/{id}/result` | `{result: sent \| retry \| failed, error?}`; 404 unknown, 409 already finished |
 | `POST /v1/calls/voice/attempts/{key}/resolve` | `{resolution: not_placed \| adopt, note, call_id?, provider_status?}` → the resolved attempt; 404 / 409 / 422 |
 
 - **Plan, then commit.** Planning writes nothing to the phone map. The workflow makes the

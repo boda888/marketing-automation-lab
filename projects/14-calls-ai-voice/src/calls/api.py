@@ -27,7 +27,20 @@
                                             `ai_voice_agent.*` -> voice
                                             attempt + task (`calls.voice_intake`)
                                             (body `token`, not the bearer token)
+``GET  /v1/calls/holds``                    stored e-mail holds, ``state`` / ``task_id`` filter
+``GET  /v1/calls/holds/outbox``             queued vendor requests, ``state`` filter
+                                            (``failed`` = review list)
+``POST /v1/calls/holds/expire``             {as_of?} -> lapsed leases released, resumes queued
+``POST /v1/calls/holds/outbox/claim``       {limit?} -> requests for the relay to send
+                                            (oldest pending per lead, claimed)
+``POST /v1/calls/holds/outbox/{id}/result`` {result: sent | retry | failed, error?}
 ``GET  /healthz``
+
+E-mail holds are off unless the app gets a ``HoldPlanner`` (``CALLS_HOLD_CAMPAIGNS``). Then an
+events item may carry ``sequence`` {vendor, campaign_id, lead_id}: a created / appended task
+holds that campaign's next e-mail, and an outcome or a stop fact ends the hold — each in the
+same transaction as the task change, with the vendor request queued in the outbox for a
+relay (n8n) to send through the sequencer's API. Hold routes answer 503 when holds are off.
 
 Status codes, chosen for n8n's HTTP Request node:
 
@@ -66,9 +79,10 @@ from .aircall import AircallQueueClient, Transport
 from .aircall_voice import AircallVoiceProvider
 from .cli import ConfigError, SyncConfig, config_from_env, run_tick
 from .dispositions import PayloadError, TagMap, apply_disposition, parse_aircall, verify_token
+from .hold import HoldAction, HoldPlanner, OutboxItem, SequenceRef
 from .hours import CallingHours
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
-from .store import CallStore, task_to_doc
+from .store import HOLD_RESULTS, CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
 from .ticklock import TickBusy
 from .transport import UrllibTransport
@@ -99,9 +113,31 @@ class LeadIn(BaseModel):
     timezone: str | None = None
 
 
+class SequenceIn(BaseModel):
+    """The lead as the sequencer knows it, for an e-mail hold (ids never guessed)."""
+
+    vendor: str
+    campaign_id: str = Field(min_length=1, max_length=200)
+    lead_id: str = Field(min_length=1, max_length=200)
+
+
 class ItemIn(BaseModel):
     event: EventIn
     lead: LeadIn
+    sequence: SequenceIn | None = None
+
+
+class HoldExpireRequest(BaseModel):
+    as_of: datetime | None = None  # default: the server's clock
+
+
+class HoldClaimRequest(BaseModel):
+    limit: int = Field(default=50, ge=1, le=500)  # claims always use the server's clock
+
+
+class HoldResultIn(BaseModel):
+    result: str
+    error: str | None = Field(default=None, max_length=500)  # status code + vendor message
 
 
 class EventsRequest(BaseModel):
@@ -198,6 +234,24 @@ def plan_json(plan: QueuePlan) -> dict[str, Any]:
     }
 
 
+def outbox_json(item: OutboxItem) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "task_id": item.task_id,
+        "kind": item.kind,
+        "vendor": item.ref.vendor,
+        "campaign_id": item.ref.campaign_id,
+        "lead_id": item.ref.lead_id,
+        "reason": item.reason,
+        "request": item.request,
+        "state": item.state,
+        "attempts": item.attempts,
+        "last_error": item.last_error,
+        "created_at": item.created_at.isoformat(),
+        "sent_at": item.sent_at.isoformat() if item.sent_at else None,
+    }
+
+
 def _aware(at: datetime, name: str) -> None:
     if at.tzinfo is None or at.utcoffset() is None:
         raise HTTPException(422, f"{name} must carry a timezone offset")
@@ -217,6 +271,7 @@ def create_app(
     voice_rep: str | None = None,
     end_reasons: EndReasonMap | None = None,
     summary_map: SummaryMap | None = None,
+    hold_planner: HoldPlanner | None = None,
 ) -> FastAPI:
     if sync is not None and store.path == ":memory:":
         raise ValueError("the queue-sync route needs a database file for its tick lock")
@@ -248,7 +303,7 @@ def create_app(
 
     @app.post("/v1/calls/events", dependencies=auth)
     def events(req: EventsRequest) -> dict:
-        parsed: list[tuple[int, EngagementEvent, Lead]] = []
+        parsed: list[tuple[int, EngagementEvent, Lead, SequenceRef | None]] = []
         rejected = []
         for i, item in enumerate(req.items):
             try:
@@ -256,23 +311,37 @@ def create_app(
                 lead = Lead(**item.lead.model_dump())
                 if lead.lead_id != event.lead_id:
                     raise ValueError("event and lead disagree on lead_id")
+                ref = None if item.sequence is None else SequenceRef(**item.sequence.model_dump())
             except ValueError as exc:
                 rejected.append({"index": i, "reason": str(exc)})
                 continue
-            parsed.append((i, event, lead))
+            parsed.append((i, event, lead, ref))
         decisions = []
-        with store.engine() as engine:
-            for i, event, lead in parsed:
+        with store.engine_and_holds() as (engine, book):
+            for i, event, lead, ref in parsed:
                 d = engine.ingest(event, lead)
-                decisions.append(
-                    {
-                        "index": i,
-                        "action": d.action,
-                        "lead_id": d.lead_id,
-                        "reason": d.reason,
-                        "task": None if d.task is None else task_json(d.task),
-                    }
-                )
+                row: dict[str, Any] = {
+                    "index": i,
+                    "action": d.action,
+                    "lead_id": d.lead_id,
+                    "reason": d.reason,
+                    "task": None if d.task is None else task_json(d.task),
+                }
+                if hold_planner is not None and d.task is not None:
+                    if d.action == "cancelled":
+                        # a stop fact: the sequencer already stopped the lead, no request
+                        for hold in book.held_for_task(d.task.task_id):
+                            book.apply(
+                                hold_planner.on_task_cancelled(hold, event.at),
+                                _no_action(hold.ref), d.task.task_id, event.at,
+                            )  # fmt: skip
+                    elif d.action in ("created", "appended") and ref is not None:
+                        hold, action = hold_planner.on_task_open(
+                            d.task.task_id, ref, event.at, book.get(ref)
+                        )
+                        book.apply(hold, action, d.task.task_id, event.at)
+                        row["hold"] = {"action": action.kind, "reason": action.reason}
+                decisions.append(row)
         counts: dict[str, int] = {}
         for d in decisions:
             counts[d["action"]] = counts.get(d["action"], 0) + 1
@@ -315,8 +384,33 @@ def create_app(
     @app.post("/v1/calls/tasks/{task_id}/outcome", dependencies=auth)
     def outcome(task_id: str, body: OutcomeIn) -> dict:
         _aware(body.at, "at")
-        task, hint = _change(task_id, lambda e: e.complete(task_id, body.outcome, body.at))
-        return {"task": task_json(task), "sequence_hint": hint}
+        holds: list[dict[str, Any]] = []
+        try:
+            with store.engine_and_holds() as (engine, book):
+                hint = engine.complete(task_id, body.outcome, body.at)
+                task = engine.tasks[task_id]
+                if hold_planner is not None:
+                    # every hold this task ever placed: a meeting after the lease ran out
+                    # must still stop the lead in that campaign
+                    for hold in sorted(
+                        (h for h in book.holds.values() if h.task_id == task_id),
+                        key=lambda h: (h.ref.vendor, h.ref.campaign_id, h.ref.lead_id),
+                    ):
+                        ended, action = hold_planner.on_outcome(
+                            hold, hold.ref, body.outcome, body.at
+                        )
+                        book.apply(ended, action, task_id, body.at)
+                        holds.append(
+                            {"vendor": hold.ref.vendor, "campaign_id": hold.ref.campaign_id,
+                             "action": action.kind, "reason": action.reason}
+                        )  # fmt: skip
+        except KeyError:
+            raise HTTPException(404, f"unknown task {task_id}") from None
+        except TransitionError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"task": task_json(task), "sequence_hint": hint, "holds": holds}
 
     @app.post("/v1/calls/tasks/{task_id}/callback", dependencies=auth)
     def callback(task_id: str, body: CallbackIn) -> dict:
@@ -486,11 +580,95 @@ def create_app(
             raise HTTPException(409, "a send for this attempt is in progress; redeliver")
         return result if first else {**result, "duplicate": True}
 
+    def _holds_on() -> HoldPlanner:
+        if hold_planner is None:
+            raise HTTPException(503, "e-mail holds are not configured (CALLS_HOLD_CAMPAIGNS)")
+        return hold_planner
+
+    @app.get("/v1/calls/holds", dependencies=auth)
+    def list_holds(state: str | None = None, task_id: str | None = None) -> dict:
+        _holds_on()
+        rows = [
+            {"task_id": h.task_id, "vendor": h.ref.vendor, "campaign_id": h.ref.campaign_id,
+             "lead_id": h.ref.lead_id, "state": h.state, "paused_at": h.paused_at.isoformat(),
+             "expires_at": h.expires_at.isoformat(),
+             "ended_at": h.ended_at.isoformat() if h.ended_at else None,
+             "end_reason": h.end_reason}
+            for h in sorted(
+                store.load_holds().holds.values(),
+                key=lambda h: (h.paused_at, h.ref.vendor, h.ref.campaign_id, h.ref.lead_id),
+            )
+            if (state is None or h.state == state) and (task_id is None or h.task_id == task_id)
+        ]  # fmt: skip
+        return {"holds": rows, "count": len(rows)}
+
+    @app.get("/v1/calls/holds/outbox", dependencies=auth)
+    def hold_outbox(
+        state: str | None = None, limit: Annotated[int, Query(ge=1, le=500)] = 100
+    ) -> dict:
+        _holds_on()
+        if state is not None and state not in ("pending", "sent", "failed"):
+            raise HTTPException(422, "state must be pending, sent or failed")
+        items = store.hold_outbox(state)
+        return {"count": len(items), "items": [outbox_json(i) for i in items[:limit]]}
+
+    @app.post("/v1/calls/holds/expire", dependencies=auth)
+    def hold_expire(req: Annotated[HoldExpireRequest | None, Body()] = None) -> dict:
+        planner = _holds_on()
+        as_of = (req.as_of if req else None) or datetime.now(UTC)
+        _aware(as_of, "as_of")
+        items = store.expire_holds(planner, as_of)
+        return {"expired": len(items), "queued": [outbox_json(i) for i in items]}
+
+    @app.post("/v1/calls/holds/outbox/claim", dependencies=auth)
+    def hold_claim(req: Annotated[HoldClaimRequest | None, Body()] = None) -> dict:
+        """The relay's read: send each `request` through the sequencer's API, then post the
+        answer to `.../{id}/result`. Claims use the server's clock, so a caller cannot
+        step around another relay's claim."""
+        _holds_on()
+        req = req or HoldClaimRequest()
+        items = store.claim_hold_actions(datetime.now(UTC), req.limit)
+        return {"count": len(items), "items": [outbox_json(i) for i in items]}
+
+    @app.post("/v1/calls/holds/outbox/{item_id}/result", dependencies=auth)
+    def hold_result(item_id: int, body: HoldResultIn) -> dict:
+        _holds_on()
+        if body.result not in HOLD_RESULTS:
+            raise HTTPException(422, f"result must be one of {HOLD_RESULTS}")
+        try:
+            item = store.finish_hold_action(item_id, body.result, datetime.now(UTC), body.error)
+        except KeyError:
+            raise HTTPException(404, f"unknown outbox item {item_id}") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return outbox_json(item)
+
     @app.get("/healthz")
     def healthz() -> dict:
         return {"ok": True, "version": __version__}
 
     return app
+
+
+def _no_action(ref: SequenceRef) -> HoldAction:
+    return HoldAction("none", ref, "task_cancelled_by_stop_fact")
+
+
+def hold_planner_from_env(env: Mapping[str, str]) -> HoldPlanner | None:
+    """`CALLS_HOLD_CAMPAIGNS`: comma-separated campaign ids, or `*` for every campaign;
+    unset = holds off. `CALLS_HOLD_LEASE_HOURS` (48), `CALLS_HOLD_RESUME_DELAY_DAYS` (0)."""
+    raw = env.get("CALLS_HOLD_CAMPAIGNS", "").strip()
+    if not raw:
+        return None
+    campaigns = None if raw == "*" else [c.strip() for c in raw.split(",") if c.strip()]
+    if campaigns == []:
+        raise RuntimeError("CALLS_HOLD_CAMPAIGNS lists no campaign")
+    try:
+        lease = timedelta(hours=float(env.get("CALLS_HOLD_LEASE_HOURS", "48")))
+        delay = int(env.get("CALLS_HOLD_RESUME_DELAY_DAYS", "0"))
+        return HoldPlanner(lease, delay, campaigns)
+    except ValueError as exc:
+        raise RuntimeError(f"e-mail holds misconfigured: {exc}") from None
 
 
 def app_from_env() -> FastAPI:
@@ -549,4 +727,5 @@ def app_from_env() -> FastAPI:
         voice_rep=voice_rep,
         end_reasons=end_reasons,
         summary_map=summary_map,
+        hold_planner=hold_planner_from_env(os.environ),
     )
