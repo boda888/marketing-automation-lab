@@ -15,7 +15,12 @@ from enrichment import (
     WaterfallStatus,
     email_matches_company,
 )
-from enrichment.pipeline import EMAIL_DOMAIN_MISMATCH, EMAIL_SHARED, OUTCOME_UNKNOWN
+from enrichment.pipeline import (
+    EMAIL_DOMAIN_MISMATCH,
+    EMAIL_SHARED,
+    OUTCOME_UNKNOWN,
+    VALUE_WITHHELD,
+)
 
 NOW = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
 
@@ -166,6 +171,17 @@ def test_timed_out_paid_call_is_reviewed_not_reported_as_no_email():
     assert result.waterfall.status is WaterfallStatus.OUTCOME_UNKNOWN
     assert result.findings == [OUTCOME_UNKNOWN]
     assert result.action is NextAction.REVIEW
+
+
+def test_withheld_address_is_reviewed_not_reported_as_no_email():
+    capped = provider(withheld={li("kim"): "personal_email_redacted (resets in 3600 s)"})
+    batch = pipeline(capped).run([cand("kim", linkedin_url=li("kim"))], now=NOW)
+    [result] = batch.results
+    assert result.waterfall.status is WaterfallStatus.WITHHELD
+    assert result.findings == [VALUE_WITHHELD]
+    assert result.action is NextAction.REVIEW
+    assert batch.coverage.status_counts["withheld"] == 1
+    assert batch.coverage.status_counts["not_found"] == 0
 
 
 def test_catch_all_learned_from_a_colleagues_check_blocks_send():

@@ -15,7 +15,7 @@ from __future__ import annotations
 from enum import StrEnum
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 PLACEHOLDERS = frozenset(
     {"", "unknown", "n/a", "na", "none", "null", "nil", "-", "--", "tbd", "not found", "undefined"}
@@ -92,6 +92,7 @@ class LeadRecord(BaseModel):
 class AttemptStatus(StrEnum):
     FOUND = "found"
     REJECTED = "rejected"  # answered, but the value failed the waterfall's acceptance rule
+    WITHHELD = "withheld"  # the provider has a value but the plan withheld it: not a miss
     NOT_FOUND = "not_found"
     ERROR = "error"
     OUTCOME_UNKNOWN = "outcome_unknown"  # timed out: may have been processed and billed
@@ -117,6 +118,7 @@ class WaterfallStatus(StrEnum):
     NO_ELIGIBLE_PROVIDER = "no_eligible_provider"  # every provider was skipped before a call
     BUDGET_SPENT = "budget_spent"  # nothing found, and a provider was skipped for budget
     OUTCOME_UNKNOWN = "outcome_unknown"  # nothing found, and a paid call timed out: inspect first
+    WITHHELD = "withheld"  # a provider has the value but its plan withheld it: retry, not a miss
 
 
 class ProviderResult(BaseModel):
@@ -127,11 +129,29 @@ class ProviderResult(BaseModel):
     provider_status: str | None = Field(
         default=None, description="The provider's own status/label, kept as context only"
     )
+    withheld: str | None = Field(
+        default=None,
+        description=(
+            "Why the provider withheld a value it has (plan boundary, e.g. MoltSets "
+            "'personal_email_redacted'); None for an ordinary answer or miss"
+        ),
+    )
 
     @field_validator("value", mode="before")
     @classmethod
     def _placeholder_is_none(cls, v: object) -> object:
         return clean(v)
+
+    @field_validator("withheld", mode="before")
+    @classmethod
+    def _reason_or_none(cls, v: object) -> object:
+        return clean(v)
+
+    @model_validator(mode="after")
+    def _withheld_has_no_value(self) -> ProviderResult:
+        if self.withheld is not None and self.value is not None:
+            raise ValueError("a withheld answer carries no value: drop the value or the reason")
+        return self
 
 
 class ProviderError(Exception):

@@ -196,6 +196,9 @@ class ProviderCoverage(BaseModel):
     rejected: int
     errors: int
     unknown: int = Field(description="Timed-out calls whose outcome (and charge) is unknown")
+    withheld: int = Field(
+        default=0, description="Calls where the provider had the value but its plan withheld it"
+    )
     skipped: int
     cached: int = Field(description="Answers replayed from the cache: no call, no credits")
     cost: float
@@ -244,6 +247,7 @@ def coverage(outcomes: Sequence[WaterfallOutcome]) -> CoverageReport:
                 rejected=c[AttemptStatus.REJECTED],
                 errors=c[AttemptStatus.ERROR],
                 unknown=c[AttemptStatus.OUTCOME_UNKNOWN],
+                withheld=c[AttemptStatus.WITHHELD],
                 skipped=skipped,
                 cached=c[CACHED],
                 cost=cost[name],

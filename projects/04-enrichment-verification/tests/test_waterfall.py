@@ -182,3 +182,74 @@ def test_run_many_needs_stable_unique_ids():
 def test_version_agrees_with_pyproject():
     meta = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
     assert enrichment.__version__ == meta["project"]["version"]
+
+
+# --- withheld answers (plan boundary: the provider has the value) -------------------------
+
+REDACTED = "personal_email_redacted (resets in 3600 s)"
+
+
+def test_withheld_answer_stops_the_run_and_is_not_a_miss():
+    capped = email_provider("moltsets", withheld={LI: REDACTED})
+    backup = email_provider("backup", {LI: "ada@northwind.example"})
+    out = Waterfall("email", [capped, backup]).run(rec(linkedin_url=LI))
+    assert out.status is WaterfallStatus.WITHHELD
+    assert out.value is None and out.answered_by is None
+    assert [a.status for a in out.attempts] == [AttemptStatus.WITHHELD]
+    assert out.attempts[0].detail == REDACTED
+    assert backup.calls == []  # the value exists: the next provider is not paid for it
+
+
+def test_continue_on_withheld_pays_the_next_provider_and_keeps_its_answer():
+    capped = email_provider("moltsets", withheld={LI: REDACTED})
+    backup = email_provider("backup", {LI: "ada@northwind.example"})
+    out = Waterfall("email", [capped, backup], on_withheld="continue").run(rec(linkedin_url=LI))
+    assert out.status is WaterfallStatus.FOUND
+    assert (out.answered_by, out.value) == ("backup", "ada@northwind.example")
+
+
+def test_continue_on_withheld_with_no_answer_elsewhere_is_still_withheld():
+    capped = email_provider("moltsets", withheld={LI: REDACTED})
+    empty = email_provider("backup")
+    out = Waterfall("email", [capped, empty], on_withheld="continue").run(rec(linkedin_url=LI))
+    assert out.status is WaterfallStatus.WITHHELD
+    assert [a.status for a in out.attempts] == [AttemptStatus.WITHHELD, AttemptStatus.NOT_FOUND]
+
+
+def test_a_timeout_outranks_withheld_because_it_may_have_been_billed():
+    capped = email_provider("moltsets", withheld={LI: REDACTED})
+    slow = email_provider("slow", timeouts=frozenset({LI}))
+    out = Waterfall("email", [capped, slow], on_withheld="continue").run(rec(linkedin_url=LI))
+    assert out.status is WaterfallStatus.OUTCOME_UNKNOWN
+
+
+def test_withheld_answer_is_not_cached_so_it_is_asked_again_after_the_reset():
+    cache = enrichment.ResultCache()
+    capped = email_provider("moltsets", withheld={LI: REDACTED})
+    waterfall = Waterfall("email", [capped])
+    waterfall.run(rec(linkedin_url=LI), cache=cache)
+    waterfall.run(rec(linkedin_url=LI), cache=cache)
+    assert len(capped.calls) == 2 and len(cache) == 0
+
+
+def test_withheld_result_cannot_carry_a_value():
+    with pytest.raises(ValueError, match="withheld"):
+        enrichment.ProviderResult(value="ada@northwind.example", withheld=REDACTED)
+
+
+def test_blank_withheld_reason_is_an_ordinary_miss():
+    assert enrichment.ProviderResult(withheld=" unknown ").withheld is None
+
+
+def test_on_withheld_must_be_stop_or_continue():
+    with pytest.raises(ValueError, match="on_withheld"):
+        Waterfall("email", [email_provider("a")], on_withheld="retry")
+
+
+def test_coverage_counts_withheld_per_provider():
+    capped = email_provider("moltsets", withheld={LI: REDACTED})
+    out = Waterfall("email", [capped]).run(rec(linkedin_url=LI))
+    report = enrichment.coverage([out])
+    [row] = report.providers
+    assert (row.calls, row.withheld, row.answered.numerator) == (1, 1, 0)
+    assert report.status_counts["withheld"] == 1 and report.found_of_run.numerator == 0

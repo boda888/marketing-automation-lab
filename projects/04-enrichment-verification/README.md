@@ -55,10 +55,11 @@ check_mappings(waterfall, records)   dry run before any paid call: who can be fe
 | acceptance | optional `accept(value)`; a rejected answer (e.g. a role address) moves on to the next provider |
 | fixtures | a `paid=True` provider never receives a fixture record |
 | attempts | every provider gets one entry: status, the input *field names* used (never values), credits charged, the provider's own status as context |
-| outcome | `found` / `not_found` (something was called) / `not_run` / `no_eligible_provider` (every provider skipped) / `budget_spent` (nothing found, a provider skipped for budget) / `outcome_unknown` (nothing found, a call timed out) |
+| outcome | `found` / `not_found` (something was called) / `not_run` / `no_eligible_provider` (every provider skipped) / `budget_spent` (nothing found, a provider skipped for budget) / `outcome_unknown` (nothing found, a call timed out) / `withheld` (a provider has the value but its plan held it back) |
 | budget | `run(record, budget=CreditBudget(5))`: one budget per record, shared by its email / phone / ... waterfalls; a provider whose `max_cost` no longer fits is `skipped_budget` and a cheaper one after it may still run; `run_many(..., budget_per_record=5)` |
 | cache | `ResultCache`: a value or a clean miss is stored per provider + output field + exact inputs; the same lookup again (duplicate rows, re-runs) is replayed at 0 credits, marked `cached`, and still goes through this waterfall's `accept`; errors and timeouts are never cached |
 | timeouts | `ProviderTimeout` → `outcome_unknown`: the call may have been processed and billed, so the budget is booked at `max_cost` and nothing is cached — inspect before replaying, never treat it as a free miss |
+| withheld | `ProviderResult(withheld=reason)` (e.g. MoltSets `personal_email_redacted`, reset after 5 h): not a miss. By default the run stops there instead of paying the next provider for a value that exists; `on_withheld="continue"` tries the rest. Never cached; the pipeline sends the person to `review` with `waterfall_value_withheld`, not `no_email` |
 | `run_many` | refuses duplicate `record_id`s: ids are the keys later steps update by |
 
 **Before a run — `check_mappings(waterfall, records)`** calls nothing. Per
@@ -122,6 +123,14 @@ address:
   `disposable` 2 → do-not-mail, `catchall` 3, `unknown` 4, from NeverBounce's
   own n8n node 1.0.20); flags are kept as context. Map `result`, never the
   node's `email_verified`: that flag is true for every address it checked.
+- `read_email_lookup(body, email_key=..., cost=...)` reads a MoltSets lookup
+  envelope (`@moltsets/cli` 0.3.0, R1 2026-12-17): `not_found` with a plan
+  boundary is `withheld`, a plain `not_found` is a free miss, the A–F risk grade
+  stays context (missing = F) and a D-graded address is no answer.
+  `read_validation(body, asked, checked_at=...)` turns `validate_emails` verdicts
+  into checks matched by the echoed address (`unknown` → unknown, `valid` with a
+  D grade → do-not-mail, item errors → `failed`, absent → `missing`, an address
+  nobody asked about raises).
 - `ladder_summary(assessments)` counts each rung as a `Ratio` over
   `emails found` (an address assessed twice raises); `sendable` = verified.
 

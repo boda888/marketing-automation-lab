@@ -71,6 +71,13 @@ from enrichment.models import (
     clean,
     is_reserved_host,
 )
+from enrichment.moltsets import (
+    MoltSetsReadError,
+    ValidationRead,
+    plan_boundary,
+    read_email_lookup,
+    read_validation,
+)
 from enrichment.pipeline import BatchResult, EnrichmentPipeline, NextAction, PersonResult
 from enrichment.precheck import (
     DISPOSABLE_SAMPLE,
@@ -119,6 +126,11 @@ __all__ = [
     "ZeroBounceCallError",
     "ZeroBounceRead",
     "read_zerobounce",
+    "MoltSetsReadError",
+    "ValidationRead",
+    "plan_boundary",
+    "read_email_lookup",
+    "read_validation",
     "ApolloAuthError",
     "ApolloBulkMatch",
     "ApolloHTTPError",

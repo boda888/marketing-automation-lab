@@ -11,6 +11,14 @@
         call ─► value accepted  ─► FOUND, stop, answered_by = provider
               ─► value rejected / none / ProviderError ─► next provider
               ─► ProviderTimeout ─► outcome_unknown (budget booked at max_cost) ─► next provider
+              ─► withheld by the provider's plan ─► WITHHELD, stop (default) or next provider
+
+A withheld answer (the provider has the value, its plan held it back: MoltSets
+``personal_email_redacted`` past a 5-hour cap, R1 2026-12-17) is not a miss. By default the
+run stops there instead of paying the next provider for a value that exists, and the outcome
+is ``WITHHELD`` so it is retried after the reset, never counted as not found. It is never
+cached: the same call may answer once the window resets. ``on_withheld="continue"`` tries the
+remaining providers; if none finds the value the outcome is still ``WITHHELD``.
 
 Only the fields of the provider's matched input set are sent, and only after placeholders
 were cleaned to ``None`` (see ``LeadRecord``), so ``"Unknown"`` never reaches a paid call.
@@ -20,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from enrichment.budget import CreditBudget, ResultCache
 from enrichment.models import (
@@ -77,8 +85,11 @@ class Waterfall:
     providers: Sequence[Provider]
     run_if: Callable[[LeadRecord], bool] | None = None
     accept: Callable[[str], bool] | None = None
+    on_withheld: Literal["stop", "continue"] = "stop"
 
     def __post_init__(self) -> None:
+        if self.on_withheld not in ("stop", "continue"):
+            raise ValueError(f"on_withheld must be 'stop' or 'continue', not {self.on_withheld!r}")
         if not self.providers:
             raise ValueError(f"waterfall {self.field!r}: no providers")
         names = tuple(p.name for p in self.providers)
@@ -121,9 +132,13 @@ class Waterfall:
                 outcome.value = value
                 return outcome
             called = called or attempt.status not in SKIPPED
+            if attempt.status is AttemptStatus.WITHHELD and self.on_withheld == "stop":
+                break
         statuses = {a.status for a in outcome.attempts}
         if AttemptStatus.OUTCOME_UNKNOWN in statuses:
             outcome.status = WaterfallStatus.OUTCOME_UNKNOWN
+        elif AttemptStatus.WITHHELD in statuses:
+            outcome.status = WaterfallStatus.WITHHELD
         elif AttemptStatus.SKIPPED_BUDGET in statuses:
             outcome.status = WaterfallStatus.BUDGET_SPENT
         elif called:
@@ -205,7 +220,7 @@ class Waterfall:
             ), None
         if budget is not None:
             budget.charge(result.cost)
-        if cache is not None:
+        if cache is not None and result.withheld is None:
             cache.put(provider.name, self.field, inputs, result)
         return self._judge(provider, result, used, accept, cached=False)
 
@@ -218,7 +233,9 @@ class Waterfall:
         *,
         cached: bool,
     ) -> tuple[Attempt, str | None]:
-        if result.value is None:
+        if result.withheld is not None:
+            status = AttemptStatus.WITHHELD
+        elif result.value is None:
             status = AttemptStatus.NOT_FOUND
         elif accept(result.value):
             status = AttemptStatus.FOUND
@@ -229,7 +246,7 @@ class Waterfall:
             status=status,
             inputs_used=used,
             cost=0.0 if cached else result.cost,
-            detail=result.provider_status,
+            detail=result.withheld or result.provider_status,
             cached=cached,
         )
         return attempt, result.value if status is AttemptStatus.FOUND else None

@@ -61,6 +61,8 @@ EMAIL_FIELD = "email"
 EMAIL_DOMAIN_MISMATCH = "email_domain_mismatch"
 EMAIL_SHARED = "email_shared_with_other_person"
 OUTCOME_UNKNOWN = "waterfall_outcome_unknown"
+# A provider has the address but its plan withheld it: retry after the reset, not "no email".
+VALUE_WITHHELD = "waterfall_value_withheld"
 
 
 class NextAction(StrEnum):
@@ -165,6 +167,8 @@ class EnrichmentPipeline:
             findings = [f for f in person.findings if f != EMAIL_DOMAIN_MISMATCH]
             if outcome.status is WaterfallStatus.OUTCOME_UNKNOWN:
                 findings.append(OUTCOME_UNKNOWN)
+            elif outcome.status is WaterfallStatus.WITHHELD:
+                findings.append(VALUE_WITHHELD)
             report = assessment = None
             if email is not None:
                 if email_matches_company(email, person.fields.get("company_domain")) is False:
