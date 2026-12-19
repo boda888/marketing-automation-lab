@@ -171,6 +171,18 @@ def test_valid_ai_agent_mailbox_is_held_from_verified():
     assert a.status is EmailStatus.CHECKED and not a.sendable
 
 
+def test_valid_allowed_is_the_owners_filter_not_a_check():
+    check = EmailCheck.from_zerobounce(ADA, "valid", "allowed", checked_at=NOW)
+    assert (check.result, check.provider_status) == (CheckResult.UNKNOWN, "valid/allowed")
+    a = assess_email(ADA, "finder", [check], now=NOW + timedelta(hours=1))
+    assert a.status is EmailStatus.CHECKED and not a.sendable
+
+
+def test_catch_all_ai_agent_mailbox_stays_catch_all():
+    check = EmailCheck.from_zerobounce(ADA, "catch-all", "ai_agent_mailbox", checked_at=NOW)
+    assert check.result is CheckResult.CATCH_ALL
+
+
 def test_other_valid_sub_statuses_still_verify():
     check = EmailCheck.from_zerobounce(ADA, "valid", "alias_address", checked_at=NOW)
     a = assess_email(ADA, "finder", [check], now=NOW + timedelta(hours=1))

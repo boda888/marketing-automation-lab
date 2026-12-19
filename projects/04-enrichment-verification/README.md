@@ -12,7 +12,7 @@ leave the building, and a record of every attempt.
 v0.1.0: the provider interface, the waterfall runner, offline fakes, an
 input-mapping preflight, a coverage report, per-record credit budgets with a
 result cache and timeouts kept as "outcome unknown", the email status ladder
-with ZeroBounce and NeverBounce result mappings, an email precheck without
+with ZeroBounce, NeverBounce and MillionVerifier result mappings, an email precheck without
 SMTP probing that feeds the ladder, contact dedupe into one identity-consistent
 person record with provenance, provider adapters for Apollo People Match (single and
 bulk) and a Clay table (push a row, take the HTTP API column's callback), a batch
@@ -108,8 +108,10 @@ address:
   ZeroBounce's `status` values (`valid`, `invalid`, `catch-all`, `unknown`,
   `spamtrap`, `abuse`, `do_not_mail`, from `ZBValidateStatus` in
   zerobouncesdk 2.2.4); an unmapped status raises instead of guessing. `valid`
-  with a held sub-status (`ai_agent_mailbox`, undocumented in the SDK 5.1.1
-  types) reads as `unknown`, so it cannot verify.
+  with a held sub-status reads as `unknown`, so it cannot verify:
+  `ai_agent_mailbox` (comes with `valid` or `catch-all`, meaning undocumented)
+  and `allowed` (the account's own allow filter, not a mailbox check — vendor
+  MCP 0.8.0 README, R3 2026-12-19).
 - `read_zerobounce(body, checked_at=..., email=...)` reads a whole `/validate`
   or `/validatebatch` body and splits it into `checks`, `pending` and `failed`:
   a greylist re-check body with only `Message` is pending (not `unknown`);
@@ -123,6 +125,14 @@ address:
   `disposable` 2 → do-not-mail, `catchall` 3, `unknown` 4, from NeverBounce's
   own n8n node 1.0.20); flags are kept as context. Map `result`, never the
   node's `email_verified`: that flag is true for every address it checked.
+- `EmailCheck.from_millionverifier(body, checked_at=..., email=...)` maps a
+  MillionVerifier `GET /api/v3` body by `resultcode` (1 `ok`, 2 `catch_all`,
+  3 `unknown`, 5 `disposable` → do-not-mail, 6 `invalid`; spec fetched
+  2026-12-08 as embedded in `@corsair-dev/millionverifier` 0.1.0, R3
+  2026-12-19). MillionVerifier answers failures with HTTP 200, so code 4 /
+  `result: "error"` / a non-empty `error` raise (not checked — retry, never
+  `invalid`), `livemode` other than `true` raises (demo-key results look
+  real), and `resultcode` and `result` must agree; `subresult` is context.
 - `read_email_lookup(body, email_key=..., cost=...)` reads a MoltSets lookup
   envelope (`@moltsets/cli` 0.3.0, R1 2026-12-17): `not_found` with a plan
   boundary is `withheld`, a plain `not_found` is a free miss, the A–F risk grade

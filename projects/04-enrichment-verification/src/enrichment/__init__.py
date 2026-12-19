@@ -45,6 +45,7 @@ from enrichment.dedupe import (
 from enrichment.fakes import FakeProvider
 from enrichment.ladder import (
     EMAILS_FOUND,
+    MILLIONVERIFIER_RESULT,
     NEVERBOUNCE_RESULT,
     ZEROBOUNCE_HELD_SUB_STATUSES,
     ZEROBOUNCE_STATUS,
@@ -116,6 +117,7 @@ __all__ = [
     "BatchResult",
     "DISPOSABLE_SAMPLE",
     "EMAILS_FOUND",
+    "MILLIONVERIFIER_RESULT",
     "NEVERBOUNCE_RESULT",
     "PLACEHOLDERS",
     "PRECHECK_CHECKER",

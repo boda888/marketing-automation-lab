@@ -296,3 +296,113 @@ def test_neverbounce_catchall_is_checked_not_verified():
 def test_neverbounce_disposable_is_invalid_rung():
     c = EmailCheck.from_neverbounce(ADA, 2, checked_at=NOW - timedelta(days=1))
     assert assess_email(ADA, "finder", [c], now=NOW).status is EmailStatus.INVALID
+
+
+# --- MillionVerifier mapping ---------------------------------------------------
+
+
+def mv(**over):
+    body = {
+        "email": ADA,
+        "quality": "good",
+        "result": "ok",
+        "resultcode": 1,
+        "subresult": "",
+        "free": False,
+        "role": False,
+        "didyoumean": "",
+        "credits": 1200,
+        "executiontime": 410,
+        "error": "",
+        "livemode": True,
+    }
+    body.update(over)
+    return body
+
+
+@pytest.mark.parametrize(
+    ("code", "result", "expected"),
+    [
+        (1, "ok", CheckResult.VALID),
+        (2, "catch_all", CheckResult.CATCH_ALL),
+        (3, "unknown", CheckResult.UNKNOWN),
+        (5, "disposable", CheckResult.DO_NOT_MAIL),
+        (6, "invalid", CheckResult.INVALID),
+        ("6", "Invalid", CheckResult.INVALID),
+    ],
+)
+def test_millionverifier_resultcodes(code, result, expected):
+    c = EmailCheck.from_millionverifier(mv(resultcode=code, result=result), checked_at=NOW)
+    assert (c.result, c.checker, c.email) == (expected, "millionverifier", ADA)
+
+
+def test_millionverifier_keeps_subresult_as_context():
+    body = mv(resultcode=3, result="unknown", subresult="Timeout")
+    c = EmailCheck.from_millionverifier(body, checked_at=NOW)
+    assert c.provider_status == "unknown/timeout"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"resultcode": 4, "result": "error"},
+        {"resultcode": 4, "result": "error", "error": "Insufficient credits"},
+        {"result": "error"},
+        {"error": "Invalid API key"},
+    ],
+)
+def test_millionverifier_error_is_not_a_verdict(over):
+    with pytest.raises(ValueError, match="not checked"):
+        EmailCheck.from_millionverifier(mv(**over), checked_at=NOW)
+
+
+@pytest.mark.parametrize("livemode", [False, None, "true", 1])
+def test_millionverifier_demo_key_results_are_refused(livemode):
+    with pytest.raises(ValueError, match="livemode"):
+        EmailCheck.from_millionverifier(mv(livemode=livemode), checked_at=NOW)
+
+
+def test_millionverifier_missing_livemode_is_refused():
+    body = mv()
+    del body["livemode"]
+    with pytest.raises(ValueError, match="livemode"):
+        EmailCheck.from_millionverifier(body, checked_at=NOW)
+
+
+@pytest.mark.parametrize("code", [0, 7, None, True, "ok", 1.5])
+def test_millionverifier_unmapped_code_raises(code):
+    with pytest.raises(ValueError, match="unknown MillionVerifier resultcode"):
+        EmailCheck.from_millionverifier(mv(resultcode=code), checked_at=NOW)
+
+
+@pytest.mark.parametrize("result", ["invalid", None, "", "catch-all"])
+def test_millionverifier_code_and_result_must_agree(result):
+    with pytest.raises(ValueError, match="disagrees"):
+        EmailCheck.from_millionverifier(mv(result=result), checked_at=NOW)
+
+
+def test_millionverifier_answer_for_another_address_raises():
+    with pytest.raises(ValueError, match="not"):
+        EmailCheck.from_millionverifier(mv(), checked_at=NOW, email="grace@northwind.example")
+    c = EmailCheck.from_millionverifier(mv(), checked_at=NOW, email=" ADA@Northwind.example ")
+    assert c.email == ADA
+
+
+@pytest.mark.parametrize("email", [None, "", "  "])
+def test_millionverifier_answer_without_email_raises(email):
+    with pytest.raises(ValueError, match="names no email"):
+        EmailCheck.from_millionverifier(mv(email=email), checked_at=NOW)
+
+
+def test_millionverifier_body_must_be_an_object():
+    with pytest.raises(ValueError, match="JSON object"):
+        EmailCheck.from_millionverifier([mv()], checked_at=NOW)
+
+
+def test_millionverifier_ok_verifies_and_catch_all_does_not():
+    ok = EmailCheck.from_millionverifier(mv(), checked_at=NOW - timedelta(days=1))
+    assert assess_email(ADA, "finder", [ok], now=NOW).status is EmailStatus.VERIFIED
+    ca = EmailCheck.from_millionverifier(
+        mv(resultcode=2, result="catch_all"), checked_at=NOW - timedelta(days=1)
+    )
+    assert assess_email(ADA, "finder", [ca], now=NOW).status is EmailStatus.CHECKED

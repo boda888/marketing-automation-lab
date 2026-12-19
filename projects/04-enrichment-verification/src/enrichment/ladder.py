@@ -23,9 +23,10 @@ Rules:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -65,11 +66,14 @@ ZEROBOUNCE_STATUS = {
     "do_not_mail": CheckResult.DO_NOT_MAIL,
 }
 
-# Sub-statuses that keep a ZeroBounce ``valid`` from verifying (R3 2026-12-10): the SDK 5.1.1
-# types list ``ai_agent_mailbox`` without saying which status it comes with or what it means.
-# An address that may be an AI agent's inbox is not yet a person to prospect, so ``valid`` with
-# it is read as ``unknown`` (the lab cannot decide) and the sub-status is kept as context.
-ZEROBOUNCE_HELD_SUB_STATUSES = frozenset({"ai_agent_mailbox"})
+# Sub-statuses that keep a ZeroBounce ``valid`` from verifying; ``valid`` with one is read as
+# ``unknown`` (the lab cannot decide) and the sub-status is kept as context.
+# - ``ai_agent_mailbox`` comes with ``valid`` or ``catch-all`` (vendor MCP 0.8.0 README, R3
+#   2026-12-19; its meaning is not documented). An AI agent's inbox is not yet a person to
+#   prospect; with ``catch-all`` it is already held as catch-all.
+# - ``allowed`` means the address matched the account owner's own allow filter: the owner's
+#   rule, not a mailbox check, so it cannot verify (R3 2026-12-19).
+ZEROBOUNCE_HELD_SUB_STATUSES = frozenset({"ai_agent_mailbox", "allowed"})
 
 # NeverBounce single-check ``result`` names and their numeric codes 0-4 (VerifyStatus /
 # VerifyStatusCode in NeverBounce's n8n node 1.0.20). A disposable inbox may accept mail but
@@ -82,6 +86,26 @@ NEVERBOUNCE_RESULT = {
     "unknown": CheckResult.UNKNOWN,
 }
 _NEVERBOUNCE_CODES = ("valid", "invalid", "disposable", "catchall", "unknown")
+
+# MillionVerifier single-check ``resultcode`` -> ``result`` (developer.millionverifier.com spec
+# as embedded, fetched 2026-12-08, in @corsair-dev/millionverifier 0.1.0 — R3 2026-12-19).
+# Code 4 ``error`` is not a verdict about the address: it raises (see from_millionverifier).
+# A disposable inbox may accept mail but is not a person to prospect: do-not-mail.
+MILLIONVERIFIER_RESULT = {
+    "ok": CheckResult.VALID,
+    "catch_all": CheckResult.CATCH_ALL,
+    "unknown": CheckResult.UNKNOWN,
+    "disposable": CheckResult.DO_NOT_MAIL,
+    "invalid": CheckResult.INVALID,
+}
+_MILLIONVERIFIER_CODES = {
+    1: "ok",
+    2: "catch_all",
+    3: "unknown",
+    4: "error",
+    5: "disposable",
+    6: "invalid",
+}
 
 
 class EmailStatus(StrEnum):
@@ -172,6 +196,57 @@ class EmailCheck(BaseModel):
             checked_at=checked_at,
             result=NEVERBOUNCE_RESULT[key],
             provider_status=code,
+        )
+
+    @classmethod
+    def from_millionverifier(
+        cls, body: Mapping[str, Any], *, checked_at: datetime, email: str | None = None
+    ) -> EmailCheck:
+        """Map one MillionVerifier ``GET /api/v3`` answer, keyed on ``resultcode`` 1-6.
+
+        MillionVerifier reports failures inside an HTTP 200 body, so this refuses, rather than
+        maps, anything that is not a verdict on a real check:
+        - ``resultcode`` 4, ``result`` ``"error"`` or a non-empty ``error`` raise: the address
+          was not checked (retry / alert), it is never ``invalid`` or ``unknown``;
+        - ``livemode`` other than ``true`` raises: a demo key returns believable results;
+        - ``resultcode`` and ``result`` must both be present and agree; unmapped values raise;
+        - ``email`` (when given) must match the body's ``email``.
+        ``subresult`` is kept as context in ``provider_status``.
+        """
+        if not isinstance(body, Mapping):
+            raise ValueError("a MillionVerifier answer must be a JSON object")
+        error = body.get("error")
+        if error not in (None, "") or str(body.get("result", "")).strip().lower() == "error":
+            raise ValueError(f"MillionVerifier call failed, address not checked: {error!r}")
+        if body.get("livemode") is not True:
+            raise ValueError("MillionVerifier answer is not livemode: demo-key results are refused")
+
+        code = body.get("resultcode")
+        if isinstance(code, str) and code.strip().isdigit():
+            code = int(code)
+        if isinstance(code, bool) or code not in _MILLIONVERIFIER_CODES:
+            raise ValueError(f"unknown MillionVerifier resultcode {body.get('resultcode')!r}")
+        name = _MILLIONVERIFIER_CODES[code]
+        if name == "error":
+            raise ValueError("MillionVerifier resultcode 4 (error): address not checked")
+        result = body.get("result")
+        if not isinstance(result, str) or result.strip().lower() != name:
+            raise ValueError(f"MillionVerifier resultcode {code} disagrees with result {result!r}")
+
+        address = body.get("email")
+        if not isinstance(address, str) or clean(address) is None:
+            raise ValueError("MillionVerifier answer names no email")
+        if email is not None and normalise_email(email) != normalise_email(address):
+            raise ValueError(f"MillionVerifier answer is for {address!r}, not {email!r}")
+
+        sub = body.get("subresult")
+        sub = sub.strip().lower() if isinstance(sub, str) else ""
+        return cls(
+            email=address.strip(),
+            checker="millionverifier",
+            checked_at=checked_at,
+            result=MILLIONVERIFIER_RESULT[name],
+            provider_status=f"{name}/{sub}" if sub else name,
         )
 
 
