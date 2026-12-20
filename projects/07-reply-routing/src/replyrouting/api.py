@@ -11,7 +11,8 @@ never picks a vendor account or a live model on its own:
 or ``uvicorn replyrouting.api:app_from_env --factory`` (see ``app_from_env``).
 
 ``POST /v1/intake/{vendor}/{token}``   Smartlead / Instantly / lemlist body as delivered
-``POST /v1/intake/{vendor}``           (lemlist: secret in the body, no path token needed)
+``POST /v1/intake/{vendor}``           (lemlist: secret in the body; Smartlead with signing on:
+                                       Standard Webhooks headers, no path token needed)
 ``POST /v1/linkedin/{vendor}/{token}`` HeyReach / Aimfox envelope mapped by n8n
 ``POST /v1/replies``                   ``{event_key, body_text}``: fill a ``needs_body`` event
                                        once, then classify + route (bearer token)
@@ -70,6 +71,7 @@ from .intake import (
 )
 from .llm import IntentPolicy, LLMClient, classify_intent
 from .routing import RoutingPolicy, route
+from .signing import decode_secret
 
 __version__ = "0.1.0"
 MAX_BODY_BYTES = 256_000  # a reply webhook is a few KB; refuse megabyte bodies before parsing
@@ -112,7 +114,16 @@ class ReplyService:
 
     # --- intake -------------------------------------------------------------------------
 
-    def receive(self, vendor: str, body: Any, token: str | None, *, linkedin: bool) -> dict:
+    def receive(
+        self,
+        vendor: str,
+        body: Any,
+        token: str | None,
+        *,
+        linkedin: bool,
+        headers: dict[str, str] | None = None,
+        raw_body: bytes | None = None,
+    ) -> dict:
         now = self.clock()
         if linkedin:
             res = linkedin_intake(
@@ -120,7 +131,14 @@ class ReplyService:
             )
         else:
             res = intake(
-                vendor, body, now=now, config=self.config, seen=self.seen, path_token=token
+                vendor,
+                body,
+                now=now,
+                config=self.config,
+                seen=self.seen,
+                path_token=token,
+                headers=headers,
+                raw_body=raw_body,
             )
         if res.outcome is IntakeOutcome.ACCEPTED:
             return self._decide(res, None)
@@ -236,21 +254,30 @@ def create_app(service: ReplyService, api_token: str | None = None) -> FastAPI:
         if not authorization or not hmac.compare_digest(supplied, api_token.encode()):
             raise HTTPException(401, "missing or wrong bearer token")
 
-    async def _read_json(request: Request) -> Any:
+    async def _read_raw(request: Request) -> bytes:
         raw = await request.body()
         if len(raw) > MAX_BODY_BYTES:
             raise HTTPException(413, f"body over {MAX_BODY_BYTES} bytes")
+        return raw
+
+    def _parse(raw: bytes) -> Any:
         try:
             return json.loads(raw)
         except (ValueError, UnicodeDecodeError):
             raise HTTPException(400, "body is not JSON") from None
 
-    def _answer(vendor: str, body: Any, token: str | None, linkedin: bool) -> JSONResponse:
+    def _answer(
+        vendor: str, request: Request, raw: bytes, token: str | None, linkedin: bool
+    ) -> JSONResponse:
         maps = LINKEDIN_EVENT_MAPS if linkedin else EVENT_MAPS
         if vendor.strip().lower() not in maps:
             raise HTTPException(404, f"unknown vendor {vendor!r}")
+        body = _parse(raw)
         try:
-            result = service.receive(vendor, body, token, linkedin=linkedin)
+            # raw bytes + headers go along so a signed delivery is checked over what was sent
+            result = service.receive(
+                vendor, body, token, linkedin=linkedin, headers=dict(request.headers), raw_body=raw
+            )
         except ProcessingError as exc:
             return JSONResponse({"outcome": "error", "reason": str(exc)}, status_code=503)
         status = 401 if result["outcome"] == IntakeOutcome.REJECTED.value else 200
@@ -258,15 +285,15 @@ def create_app(service: ReplyService, api_token: str | None = None) -> FastAPI:
 
     @app.post("/v1/intake/{vendor}/{token}")
     async def intake_with_token(vendor: str, token: str, request: Request) -> JSONResponse:
-        return _answer(vendor, await _read_json(request), token, linkedin=False)
+        return _answer(vendor, request, await _read_raw(request), token, linkedin=False)
 
     @app.post("/v1/intake/{vendor}")
     async def intake_without_token(vendor: str, request: Request) -> JSONResponse:
-        return _answer(vendor, await _read_json(request), None, linkedin=False)
+        return _answer(vendor, request, await _read_raw(request), None, linkedin=False)
 
     @app.post("/v1/linkedin/{vendor}/{token}")
     async def linkedin_with_token(vendor: str, token: str, request: Request) -> JSONResponse:
-        return _answer(vendor, await _read_json(request), token, linkedin=True)
+        return _answer(vendor, request, await _read_raw(request), token, linkedin=True)
 
     @app.post("/v1/replies", dependencies=[Depends(require_token)])
     def fill_body(req: FillBody) -> JSONResponse:
@@ -298,10 +325,13 @@ def app_from_env(environ: dict[str, str] | None = None) -> FastAPI:
     """Build the app from environment variables (no LLM client: rule stage + routing only).
 
     ``REPLYROUTING_LEMLIST_SECRET``, ``REPLYROUTING_TOKEN_<VENDOR>`` for smartlead /
-    instantly / heyreach / aimfox, ``REPLYROUTING_SEEN_DB`` (SQLite file shared by every
-    worker; unset = in-memory, one process only), ``REPLYROUTING_API_TOKEN`` (bearer token for
-    ``/v1/replies``; required — the app refuses to start without it). A vendor without a
-    secret / token is refused at intake (fail closed), not accepted unauthenticated.
+    instantly / heyreach / aimfox, ``REPLYROUTING_SMARTLEAD_SIGNING_SECRETS`` (``whsec_``
+    values, space-separated while rotating; checked at start-up), ``REPLYROUTING_SIGNED_ONLY``
+    (comma-separated vendors whose unsigned deliveries are refused), ``REPLYROUTING_SEEN_DB``
+    (SQLite file shared by every worker; unset = in-memory, one process only),
+    ``REPLYROUTING_API_TOKEN`` (bearer token for ``/v1/replies``; required — the app refuses
+    to start without it). A vendor without a secret / token is refused at intake (fail
+    closed), not accepted unauthenticated.
     """
     env = os.environ if environ is None else environ
     api_token = env.get(ENV_PREFIX + "API_TOKEN")
@@ -312,7 +342,23 @@ def app_from_env(environ: dict[str, str] | None = None) -> FastAPI:
         for v in TOKEN_VENDORS
         if env.get(ENV_PREFIX + "TOKEN_" + v.upper())
     }
-    config = IntakeConfig(lemlist_secret=env.get(ENV_PREFIX + "LEMLIST_SECRET"), path_tokens=tokens)
+    secrets = tuple(env.get(ENV_PREFIX + "SMARTLEAD_SIGNING_SECRETS", "").split())
+    for secret in secrets:
+        decode_secret(secret)  # a malformed secret stops start-up, not every delivery
+    signed_only = frozenset(
+        v.strip().lower() for v in env.get(ENV_PREFIX + "SIGNED_ONLY", "").split(",") if v.strip()
+    )
+    unsignable = signed_only - ({"smartlead"} if secrets else set())
+    if unsignable:
+        raise RuntimeError(
+            f"{ENV_PREFIX}SIGNED_ONLY names vendors without a signing secret: {sorted(unsignable)}"
+        )
+    config = IntakeConfig(
+        lemlist_secret=env.get(ENV_PREFIX + "LEMLIST_SECRET"),
+        path_tokens=tokens,
+        signing_secrets={"smartlead": secrets} if secrets else {},
+        signed_only=signed_only,
+    )
     db = env.get(ENV_PREFIX + "SEEN_DB")
     seen: SeenEvents = SqliteSeenEvents(db) if db else MemorySeenEvents(max_keys=100_000)
     return create_app(ReplyService(config, seen), api_token=api_token)

@@ -4,25 +4,35 @@ Order (each step can end the event; nothing is dropped without an outcome and a 
 
 1. shape      the body must be a JSON object                          -> ``invalid``
 2. auth       lemlist: ``secret`` echoed in the body, compared in constant time, then stripped
-              (the hook is created with ``POST /hooks {targetUrl, secret}``); Smartlead and
-              Instantly send no secret or signature, so the webhook URL carries a long random
-              path token per vendor. Not configured = rejected (fail closed). -> ``rejected``
-3. type       vendor event name -> kind. Both Smartlead spellings (``EMAIL_REPLY`` from the
-              Activepieces piece, ``EMAIL_REPLIED`` from a community n8n node) and all five
-              lemlist ``*Unsubscribed`` types are mapped; an unknown name is an ``alert``,
-              never a silent fallback branch.
-4. key        per-vendor event key: lemlist activity ``_id``; Smartlead and Instantly send no
-              event id, so the key is derived from campaign + lead + kind + timestamp. The
-              kind (not the raw name) is in the key, so a replay under the other spelling is
-              still a duplicate.                                       -> ``invalid``
-5. age        older than ``max_age`` (default 24 h, as the lemlist Activepieces piece) ->
+              (the hook is created with ``POST /hooks {targetUrl, secret}``). Smartlead with a
+              signing secret configured: a delivery carrying Standard Webhooks headers must
+              verify over the raw body (``signing.verify``; a bad signature never falls back
+              to the token); an unsigned one falls back to the path token unless the vendor is
+              in ``signed_only``. Instantly (and Smartlead without signing) send no signature,
+              so the webhook URL carries a long random path token per vendor. Not configured =
+              rejected (fail closed).                                  -> ``rejected``
+3. test       Smartlead ``is_test: true`` (``POST /webhook/{id}/test``) -> ``ignored``, before
+              dedupe, routing or the CRM.
+4. type       vendor event name -> kind. Smartlead's create-webhook enum (R4 2026-12-20) spells
+              ``EMAIL_REPLY`` / ``EMAIL_BOUNCE``; the ``EMAIL_REPLIED`` / ``EMAIL_BOUNCED``
+              spellings a community n8n node copied stay mapped. All five lemlist
+              ``*Unsubscribed`` types are mapped; an unknown name is an ``alert``, never a
+              silent fallback branch.
+5. key        per-vendor event key: lemlist activity ``_id``; Smartlead ``event_id``, else the
+              verified ``webhook-id`` (both stay the same across the sender's retries), else —
+              like Instantly, which sends no id — derived from campaign + lead + kind +
+              timestamp. The kind (not the raw name) is in the derived key, so a replay under
+              the other spelling is still a duplicate.                 -> ``invalid``
+6. age        older than ``max_age`` (default 24 h, as the lemlist Activepieces piece) ->
               ``stale``: sent to review, not dropped, because a replay after an outage
               (Smartlead ``retrigger-failed-events``, Instantly ``/resume``) is legitimately old.
-6. dedupe     first sighting of the key wins (``SeenEvents.add``)    -> ``duplicate``
-7. outcome    reply with text -> ``accepted``; reply without text -> ``needs_body`` (fetch it
+7. dedupe     first sighting of the key wins (``SeenEvents.add``)    -> ``duplicate``
+8. outcome    reply with text -> ``accepted``; reply without text -> ``needs_body`` (fetch it
               from the inbox API, never classify an empty body); vendor unsubscribe / bounce
               -> ``accepted`` with a direct class; label changes -> ``label_only`` (context);
-              sender-health events -> ``alert``; sends / opens / clicks -> ``ignored``.
+              sender-health events -> ``alert``; replies the vendor could not tie to a lead
+              (Smartlead ``UNTRACKED_REPLIES``) -> ``alert`` for review; sends / opens /
+              clicks -> ``ignored``.
 
 Payload field names come from integration packages, not vendor docs (vendor doc sites were
 unreachable from the run environment, research R4 2026-11-05 and 2026-11-13). Fields that no
@@ -45,6 +55,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 from urllib.parse import unquote
 
+from . import signing
 from .classify import classify
 from .models import BounceKind, Channel, Classification, InboundReply, ReplyClass
 from .routing import RoutingDecision, RoutingPolicy, route
@@ -56,6 +67,7 @@ class EventKind(StrEnum):
     UNSUBSCRIBE = "unsubscribe"
     LABEL = "label"  # vendor's interest / category label: context, never a class
     SENDER_ALERT = "sender_alert"  # mailbox / account health, not about a lead
+    REVIEW = "review"  # a human must look (e.g. a reply the vendor could not tie to a lead)
     IGNORED = "ignored"  # sends, opens, clicks
 
 
@@ -76,9 +88,17 @@ SMARTLEAD_EVENTS: dict[str, EventKind] = {
     "EMAIL_REPLIED": EventKind.REPLY,
     "LEAD_UNSUBSCRIBED": EventKind.UNSUBSCRIBE,
     "EMAIL_UNSUBSCRIBED": EventKind.UNSUBSCRIBE,
+    "EMAIL_BOUNCE": EventKind.BOUNCE,  # create-webhook enum spelling (R4 2026-12-20)
     "EMAIL_BOUNCED": EventKind.BOUNCE,
     "LEAD_CATEGORY_UPDATED": EventKind.LABEL,
+    "EMAIL_ACCOUNT_DISCONNECTED": EventKind.SENDER_ALERT,
+    "LINKEDIN_DISCONNECTED": EventKind.SENDER_ALERT,
+    "UNTRACKED_REPLIES": EventKind.REVIEW,
     "EMAIL_SENT": EventKind.IGNORED,
+    "FIRST_EMAIL_SENT": EventKind.IGNORED,
+    "MANUAL_REPLY_SENT": EventKind.IGNORED,
+    "MANUAL_STEP_REACHED": EventKind.IGNORED,
+    "CAMPAIGN_STATUS_CHANGED": EventKind.IGNORED,
     "EMAIL_OPEN": EventKind.IGNORED,
     "EMAIL_OPENED": EventKind.IGNORED,
     "EMAIL_LINK_CLICK": EventKind.IGNORED,
@@ -138,6 +158,7 @@ EVENT_MAPS: dict[str, dict[str, EventKind]] = {
 FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
     "smartlead": {
         "event_type": ("event_type",),  # confirmed
+        "event_id": ("event_id",),  # third-party schema (R4 2026-12-20)
         "campaign": ("campaign_id",),  # confirmed
         "lead": ("sl_email_lead_id",),  # confirmed
         "email": ("to_email", "sl_lead_email"),  # to_email confirmed (the lead)
@@ -173,6 +194,11 @@ FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
 class IntakeConfig:
     lemlist_secret: str | None = None
     path_tokens: Mapping[str, str] = field(default_factory=dict)  # vendor -> URL token
+    # vendor -> ``whsec_`` secrets (several while rotating); only Smartlead signs today
+    signing_secrets: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # vendors whose unsigned deliveries are refused even with a right path token: add a vendor
+    # once every one of its webhooks has signing on (``/webhook/{id}/test`` -> ``signed``)
+    signed_only: frozenset[str] = frozenset()
     max_age: timedelta = timedelta(hours=24)
     max_future_skew: timedelta = timedelta(minutes=5)
 
@@ -314,9 +340,16 @@ def _iso(ts: datetime) -> str:
 
 
 def _authenticate(
-    vendor: str, payload: dict[str, Any], path_token: str | None, config: IntakeConfig
+    vendor: str,
+    payload: dict[str, Any],
+    path_token: str | None,
+    config: IntakeConfig,
+    signed: signing.Verified | str | None = None,
 ) -> str | None:
-    """Return a rejection reason, or None when authentic. Strips lemlist's secret."""
+    """Return a rejection reason, or None when authentic. Strips lemlist's secret.
+
+    ``signed`` is the outcome of the signature check (None = the delivery carried no
+    signature headers or the vendor has no signing secret)."""
     if vendor == "lemlist":
         expected = config.lemlist_secret
         supplied = payload.pop("secret", None)
@@ -327,6 +360,12 @@ def _authenticate(
         ):
             return "lemlist secret missing or wrong"
         return None
+    if isinstance(signed, signing.Verified):
+        return None
+    if isinstance(signed, str):
+        return f"{vendor} signature rejected: {signed}"
+    if vendor in config.signed_only:
+        return f"{vendor} delivery is unsigned but signed deliveries are required"
     expected = config.path_tokens.get(vendor)
     if not expected:
         return f"{vendor} path token not configured: refusing unauthenticated events"
@@ -335,10 +374,22 @@ def _authenticate(
     return None
 
 
-def _event_key(vendor: str, payload: Mapping[str, Any], kind: EventKind, ts: datetime) -> str:
+def _event_key(
+    vendor: str,
+    payload: Mapping[str, Any],
+    kind: EventKind,
+    ts: datetime,
+    msg_id: str | None = None,
+) -> str:
     if vendor == "lemlist":
         activity = _first(payload, vendor, "id")
         return f"lemlist:{activity}" if activity else ""
+    if vendor == "smartlead":
+        event_id = _first(payload, vendor, "event_id")
+        if event_id:
+            return f"smartlead:event:{event_id}"
+        if msg_id:
+            return f"smartlead:msg:{msg_id}"
     campaign = _first(payload, vendor, "campaign")
     if vendor == "smartlead":
         lead = _first(payload, vendor, "lead")
@@ -357,7 +408,11 @@ def intake(
     config: IntakeConfig,
     seen: SeenEvents,
     path_token: str | None = None,
+    headers: Mapping[str, str] | None = None,
+    raw_body: bytes | None = None,
 ) -> IntakeResult:
+    """``headers`` / ``raw_body`` are the HTTP request's, needed only for signed vendors: the
+    signature covers the body bytes exactly as received, so pass them, not re-dumped JSON."""
     vendor = vendor.strip().lower()
     if vendor not in EVENT_MAPS:
         return IntakeResult(IntakeOutcome.INVALID, f"unknown vendor {vendor!r}")
@@ -365,9 +420,18 @@ def intake(
         return IntakeResult(IntakeOutcome.INVALID, "body is not a JSON object")
     payload = dict(body)
 
-    rejected = _authenticate(vendor, payload, path_token, config)
+    signed: signing.Verified | str | None = None
+    secrets = config.signing_secrets.get(vendor, ())
+    if secrets and headers is not None and signing.has_signature_headers(headers):
+        if raw_body is None:
+            signed = "raw body not passed: the signature cannot be checked"
+        else:
+            signed = signing.verify(secrets, headers, raw_body, now=now)
+    rejected = _authenticate(vendor, payload, path_token, config, signed)
     if rejected:
         return IntakeResult(IntakeOutcome.REJECTED, rejected)
+    if vendor == "smartlead" and payload.get("is_test") is True:
+        return IntakeResult(IntakeOutcome.IGNORED, "smartlead test event (is_test): not routed")
 
     event_type = _first(payload, vendor, "event_type") or ""
     kind = EVENT_MAPS[vendor].get(event_type)
@@ -382,7 +446,8 @@ def intake(
     occurred = parse_timestamp(_get(payload, FIELDS[vendor]["timestamp"][0]))
     if occurred is None:
         return IntakeResult(IntakeOutcome.INVALID, f"{vendor} {event_type}: no readable timestamp")
-    key = _event_key(vendor, payload, kind, occurred)
+    msg_id = signed.msg_id if isinstance(signed, signing.Verified) else None
+    key = _event_key(vendor, payload, kind, occurred, msg_id)
     if not key:
         return IntakeResult(
             IntakeOutcome.INVALID, f"{vendor} {event_type}: fields for the event key missing"
@@ -444,6 +509,10 @@ def _finish(
 
     if kind is EventKind.SENDER_ALERT:
         return IntakeResult(IntakeOutcome.ALERT, f"sender health: {vendor} {event_type}", event)
+    if kind is EventKind.REVIEW:
+        return IntakeResult(
+            IntakeOutcome.ALERT, f"{vendor} {event_type}: not tied to a lead, review by hand", event
+        )
     if kind is EventKind.LABEL:
         return IntakeResult(
             IntakeOutcome.LABEL_ONLY,

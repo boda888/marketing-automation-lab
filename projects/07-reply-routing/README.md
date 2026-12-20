@@ -14,6 +14,9 @@ everything else is handed to an LLM stage (next step) with `needs_llm=True`.
 v0.0.2 (2026-11-13): the **webhook intake** in front of it — Smartlead, Instantly and
 lemlist events are authenticated, keyed, age-checked and deduped before anything is
 classified, and every event leaves with an outcome and a reason.
+v0.0.2 follow-up (2026-12-20): **Smartlead signed webhooks** — Standard Webhooks signature
+check over the raw body (`replyrouting.signing`), `event_id` / `webhook-id` as the event key,
+`is_test` dropped and the create-webhook enum names mapped (research R4 2026-12-20).
 v0.0.4 (2026-11-14): the **LLM intent stage** (`classify_intent()`) for what the rules left
 open — schema-validated, quote-checked, and every failure ends with a person, not a guess.
 v0.0.5 (2026-11-15): a **labelled eval set and scorer** (`replyrouting.evals`) for the whole
@@ -32,6 +35,7 @@ every outcome branch.
 python -m pip install -e ".[api]"
 REPLYROUTING_API_TOKEN=... REPLYROUTING_TOKEN_SMARTLEAD=<long random> \
 REPLYROUTING_LEMLIST_SECRET=... REPLYROUTING_SEEN_DB=seen.db \
+REPLYROUTING_SMARTLEAD_SIGNING_SECRETS="whsec_..." \
   uvicorn replyrouting.api:app_from_env --factory
 ```
 
@@ -39,6 +43,7 @@ REPLYROUTING_LEMLIST_SECRET=... REPLYROUTING_SEEN_DB=seen.db \
 |---|---|---|
 | `POST /v1/intake/{vendor}/{token}` | path token (Smartlead / Instantly) | intake → decide; body as the vendor sent it |
 | `POST /v1/intake/lemlist` | `secret` in the body | same |
+| `POST /v1/intake/smartlead` | Standard Webhooks signature (Smartlead with signing on) | same; point the webhook **straight at the service** — the n8n flow re-serialises the body, which breaks the signature |
 | `POST /v1/linkedin/{vendor}/{token}` | path token | HeyReach / Aimfox envelope mapped by n8n |
 | `POST /v1/replies` `{event_key, body_text}` | bearer | fills a `needs_body` event **once**, then decides |
 | `GET /v1/replies/pending` | bearer | `needs_body` events still waiting |
@@ -175,18 +180,33 @@ label is compared again after the model's answer.
 ## Intake (`intake()` → `handle()`)
 
 Sequencers replay failed deliveries (Smartlead `retrigger-failed-events`, Instantly after
-`/resume`), lemlist fires per occurrence, Smartlead and Instantly sign nothing, and a wrong
+`/resume`), lemlist fires per occurrence, Instantly signs nothing (Smartlead only once signing
+is turned on per webhook), and a wrong
 event-name string in an n8n Switch sends every reply to the fallback branch without a sound
 (research R4, 2026-10-25 and 2026-11-05). So, in this order:
 
 | step | rule | outcome when it fails |
 |---|---|---|
-| auth | lemlist: `secret` echoed in the body, `hmac.compare_digest`, then **stripped** from the payload; Smartlead / Instantly: per-vendor random path token. Nothing configured = refuse | `rejected` |
-| event type | both Smartlead spellings (`EMAIL_REPLY` / `EMAIL_REPLIED`), all five lemlist `*Unsubscribed` types; only names seen in an opened package are mapped | unknown → `alert` |
-| key | lemlist `_id`; Smartlead `campaign + sl_email_lead_id + kind + timestamp`; Instantly `campaign + lead e-mail (lower) + kind + timestamp` — the kind, not the raw name, so a replay under the other spelling still matches; timestamps normalised to UTC | `invalid` |
+| auth | lemlist: `secret` echoed in the body, `hmac.compare_digest`, then **stripped** from the payload; Smartlead with a signing secret: a delivery with `webhook-*` headers must verify (see below) and never falls back to the token; Smartlead unsigned / Instantly: per-vendor random path token, refused for vendors in `signed_only`. Nothing configured = refuse | `rejected` |
+| test | Smartlead `is_test: true` (from `POST /webhook/{id}/test`), after auth, before the key is recorded | `ignored` |
+| event type | Smartlead's create-webhook enum (`EMAIL_REPLY`, `EMAIL_BOUNCE`, `EMAIL_ACCOUNT_DISCONNECTED` / `LINKEDIN_DISCONNECTED` → `alert`, `UNTRACKED_REPLIES` → `alert` for review, sends / manual steps / campaign status → `ignored`) plus the `EMAIL_REPLIED` / `EMAIL_BOUNCED` spellings a community node copied; all five lemlist `*Unsubscribed` types; only names seen in an opened package are mapped | unknown → `alert` |
+| key | lemlist `_id`; Smartlead `event_id`, else the verified `webhook-id` (both survive the sender's retries), else `campaign + sl_email_lead_id + kind + timestamp`; Instantly `campaign + lead e-mail (lower) + kind + timestamp` — the kind, not the raw name, so a replay under the other spelling still matches; timestamps normalised to UTC | `invalid` |
 | age | older than 24 h (configurable) or > 5 min in the future | `stale` → review, **not dropped**: a replay after an outage is legitimately old |
 | dedupe | `SeenEvents.add(key)` first sighting wins: `MemorySeenEvents` (bounded) or `SqliteSeenEvents` (unique key, `INSERT OR IGNORE`, shared by every process on the file); `release(key)` when downstream failed so the replay is processed | `duplicate` |
 | result | reply with text → `accepted`; reply without text → `needs_body` (fetch from the inbox API, never classify an empty body); vendor unsubscribe → class `unsubscribe`; vendor bounce → `bounce` **unknown** (the vendor does not say permanent); interest / category labels → `label_only`; lemlist mailbox-health (`sendLimitReached`, `connectionIssue`, …) → `alert`; sends / opens / clicks → `ignored`; WhatsApp / SMS replies → `alert` (no channel here) | |
+
+**Smartlead signing (`replyrouting.signing`).** Smartlead signs a webhook only after
+`POST /webhook/{id}/signing-secret` (research R4 2026-12-20, from the third-party
+`@corsair-dev/smartlead` spec — Smartlead's docs were unreachable; not checked against a real
+delivery). The check follows the Standard Webhooks spec and passes its reference library's
+published test vector: HMAC-SHA256 over `webhook-id.webhook-timestamp.<raw body bytes>` with
+the base64 key after `whsec_` (24–64 bytes), any `v1,` entry in the space-separated
+`webhook-signature` list may match (other versions are skipped), timestamp digits only and
+within ±300 s, constant-time compare. Several secrets may be configured while rotating; a
+malformed one stops `app_from_env` at start-up. Roll-out: configure the secret, call
+`/webhook/{id}/test` and check `signed: true`, then add `smartlead` to
+`REPLYROUTING_SIGNED_ONLY` once every webhook is signed. A bad signature or stale timestamp
+answers 401, so Smartlead retries (or the window can be retriggered after a fix).
 
 **LinkedIn (`linkedin_intake()`, v0.0.3).** HeyReach and Aimfox payload fields are not in
 any package opened (R5 2026-10-26 / 2026-11-06, rechecked 2026-11-13), so the n8n flow maps
