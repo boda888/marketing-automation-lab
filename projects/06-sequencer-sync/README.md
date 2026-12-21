@@ -169,25 +169,37 @@ the campaign). Any failed count, a short or excess total, or a body without coun
 batch `outcome_unknown`: keys stay reserved and `reconcile()` settles which leads landed —
 the answer never says which one failed. Counts land in `batches[].detail`.
 
-**Invite ledger (`sequencer.invites`, 0.1.1).** `used_this_week` should not be a counter
+**Invite ledger (`sequencer.invites`, 0.1.1; error verdicts 0.1.2).** `used_this_week` should not be a counter
 you reset on Monday. `InviteLedger` keeps every invite the lab sent (sender, profile, time,
 vendor invite id) and derives what no LinkedIn tool reports (research R5, 2026-11-17):
 
 ```
+ledger.record_invite_error(InviteError(sender, profile, "errors/cannot_resend_yet", at, had_note))
+   │                                noted invite refused (cannot_resend_yet /
+   │                                already_invited_recently / too_many_characters) → retry_bare
+   │                                bare invite refused → profile_blocked for 21 days
+   │                                429 too_many_requests → sender_full until next Monday UTC
+   │                                >= 3 distinct profiles blocked in 24 h, no send in between
+   │                                → sender_full (evidence = those profiles); else unmapped
 ledger.apply(senders, now)          used_this_week = sends in the last 7 days, withdrawn ones
-   │                                included (withdrawing does not refund — search summaries)
-   │                                sender with an invite-limit error (e.g. 422
-   │                                cannot_resend_yet) → full for 7 days: its leads wait
+   │                                included (withdrawing does not refund — search summaries);
+   │                                a full sender (ledger.sender_limit) → remaining 0
 assign_senders(…, in_campaign=ledger.blocked_profiles(now))
-   │                                pending / accepted invite, or withdrawn < 21 days ago → held
+   │                                pending / accepted invite, withdrawn or refused bare
+   │                                < 21 days ago → held
 ledger.plan_sweep(now)              pending older than 21 days → withdraw (oldest first),
                                     no vendor id → listed apart; nothing changes until
                                     ledger.withdrawn(invite_id, at) after the cancel succeeded
 ```
 
 The cancel call itself is the vendor's (Unipile v2 `POST …/relation-requests/{id}/cancel`;
-HeyReach and Aimfox expose none). Windows, the 21-day cut-off / re-invite block and the
-cooldown are `InvitePolicy` defaults taken from vendor guidance, not LinkedIn rules.
+HeyReach and Aimfox expose none). Windows, the 21-day cut-off / re-invite block, the
+Monday reset (`week_starts`, or `None` for a 7-day cooldown) and the 3-in-24-h rule are
+`InvitePolicy` defaults taken from vendor guidance and open-source outreach engines' code
+(R5 2026-11-17, 2026-12-21), not LinkedIn rules. Until 0.1.2 a single `cannot_resend_yet`
+marked the whole sender full for a week — the failure one engine logged on a healthy
+account. Only connect errors go in: a rate-limited *message* does not stop invites.
+`ledger.errors` is plain data for the caller to persist next to the invite records.
 
 `SuppressionList.add_profile()` blocks a person by LinkedIn profile, for rows that carry
 no email. HeyReach lead lists are not campaigns, so `workspace` is enforced as

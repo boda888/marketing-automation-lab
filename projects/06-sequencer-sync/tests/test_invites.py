@@ -2,9 +2,18 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sequencer import SenderAccount, SequencerLead, assign_senders
-from sequencer.invites import InviteLedger, InvitePolicy, InviteRecord, InviteStatus
+from sequencer.invites import (
+    InviteError,
+    InviteErrorVerdict,
+    InviteLedger,
+    InvitePolicy,
+    InviteRecord,
+    InviteStatus,
+    invite_error_code,
+)
 
 NOW = datetime(2026, 11, 17, 9, 0, tzinfo=UTC)
+COOLDOWN = InvitePolicy(week_starts=None)  # full for limit_cooldown_days, no week boundary
 ANA = "https://www.linkedin.com/in/ana-lopez-example"
 BEN = "https://www.linkedin.com/in/ben-okafor-example"
 CAL = "https://www.linkedin.com/in/cal-nguyen-example"
@@ -43,7 +52,9 @@ def test_rolling_window_counts_withdrawn_sends_and_drops_old_ones():
 def test_apply_sets_usage_and_a_limit_error_fills_the_sender_for_the_cooldown():
     senders = [SenderAccount(1, "Ava", 100), SenderAccount(2, "Bo", 100, used_this_week=99)]
     ledger = InviteLedger(
-        [sent(1, ANA, 2), sent(2, BEN, 2)], limit_errors={1: NOW - timedelta(days=2)}
+        [sent(1, ANA, 2), sent(2, BEN, 2)],
+        limit_errors={1: NOW - timedelta(days=2)},
+        policy=COOLDOWN,
     )
     applied = ledger.apply(senders, NOW)
     assert [s.remaining for s in applied] == [0, 99]  # stale manual counter replaced
@@ -56,10 +67,13 @@ def test_apply_sets_usage_and_a_limit_error_fills_the_sender_for_the_cooldown():
 
 
 def test_later_limit_error_wins_and_naive_times_are_refused():
-    ledger = InviteLedger()
+    ledger = InviteLedger(policy=COOLDOWN)
     ledger.record_limit_error(1, NOW)
     ledger.record_limit_error(1, NOW - timedelta(days=3))
     assert ledger.full_until(1, NOW) == NOW + timedelta(days=7)
+    # Default policy: full until the next Monday 00:00 UTC (NOW is Tuesday 2026-11-17).
+    weekly = InviteLedger(limit_errors={1: NOW})
+    assert weekly.full_until(1, NOW) == datetime(2026, 11, 23, tzinfo=UTC)
     with pytest.raises(ValueError):
         ledger.record_limit_error(1, datetime(2026, 11, 17, 9, 0))
     with pytest.raises(ValueError):
@@ -128,3 +142,103 @@ def test_records_and_policy_are_validated():
         [sent(1, ANA, 10, invite_id="x")], policy=InvitePolicy(stale_after_days=7)
     )
     assert [w.record.invite_id for w in custom.plan_sweep(NOW).withdraw] == ["x"]
+
+
+DEE = "https://www.linkedin.com/in/dee-example"
+EVE = "https://www.linkedin.com/in/eve-example"
+
+
+def err(sender, url, hours_ago, code="errors/cannot_resend_yet", **kw):
+    return InviteError(sender, url, code, NOW - timedelta(hours=hours_ago), **kw)
+
+
+def test_one_cannot_resend_yet_blocks_the_profile_not_the_sender():
+    ledger = InviteLedger()
+    verdict = ledger.record_invite_error(err(1, "linkedin.com/in/Ana-Lopez-Example/", 1))
+    assert verdict is InviteErrorVerdict.PROFILE_BLOCKED
+    assert ledger.full_until(1, NOW) is None  # the R5 failure: a healthy sender paused
+    assert ledger.apply([SenderAccount(1, "Ava", 100)], NOW)[0].remaining == 100
+    assert ledger.reinvite_blocked_until(ANA, NOW) == NOW - timedelta(hours=1) + timedelta(21)
+    assert ledger.blocked_profiles(NOW) == {ANA}
+    assert ledger.blocked_profiles(NOW + timedelta(days=21)) == set()
+    assert ledger.errors[0].code == "cannot_resend_yet"  # stored normalised, rebuildable
+    again = InviteLedger(errors=ledger.errors)
+    assert again.blocked_profiles(NOW) == {ANA}
+
+
+def test_noted_invite_is_retried_bare_once_before_anything_is_judged():
+    ledger = InviteLedger()
+    for code in ("cannot_resend_yet", "errors/too_many_characters"):
+        verdict = ledger.record_invite_error(err(1, ANA, 1, code, had_note=True))
+        assert verdict is InviteErrorVerdict.RETRY_BARE
+    assert ledger.blocked_profiles(NOW) == set()  # a note quota is no reason to block
+    bare = ledger.record_invite_error(err(1, ANA, 0.5))
+    assert bare is InviteErrorVerdict.PROFILE_BLOCKED
+
+
+def test_429_on_a_connect_fills_the_sender_until_monday():
+    ledger = InviteLedger()
+    v = ledger.record_invite_error(err(1, ANA, 2, "errors/too_many_requests", had_note=True))
+    assert v is InviteErrorVerdict.SENDER_FULL
+    limit = ledger.sender_limit(1, NOW)
+    assert limit is not None and limit.reason == "too_many_requests"
+    assert limit.until == datetime(2026, 11, 23, tzinfo=UTC)
+    assert ledger.blocked_profiles(NOW) == set()  # never about the recipient
+    assert ledger.full_until(1, datetime(2026, 11, 23, tzinfo=UTC)) is None
+    assert ledger.full_until(2, NOW) is None
+
+
+def test_three_distinct_blocked_profiles_in_24h_fill_the_sender_with_evidence():
+    ledger = InviteLedger()
+    assert ledger.record_invite_error(err(1, ANA, 20)) is InviteErrorVerdict.PROFILE_BLOCKED
+    assert ledger.record_invite_error(err(1, ANA, 10)) is InviteErrorVerdict.PROFILE_BLOCKED
+    assert ledger.record_invite_error(err(1, BEN, 5)) is InviteErrorVerdict.PROFILE_BLOCKED
+    assert ledger.full_until(1, NOW) is None  # same profile twice counts once
+    assert ledger.record_invite_error(err(1, CAL, 1)) is InviteErrorVerdict.SENDER_FULL
+    limit = ledger.sender_limit(1, NOW)
+    assert limit is not None and limit.reason == "distinct_blocks"
+    assert limit.evidence == (ANA, BEN, CAL)
+    assert ledger.apply([SenderAccount(1, "Ava", 100)], NOW)[0].remaining == 0
+    # Before the third error the sender was not full yet.
+    assert ledger.full_until(1, NOW - timedelta(hours=2)) is None
+
+
+def test_a_success_in_between_or_an_old_block_breaks_the_tally():
+    ledger = InviteLedger([sent(1, DEE, 6 / 24)])  # a successful send 6 h ago
+    ledger.record_invite_error(err(1, ANA, 8))
+    ledger.record_invite_error(err(1, BEN, 4))
+    assert ledger.record_invite_error(err(1, CAL, 2)) is InviteErrorVerdict.PROFILE_BLOCKED
+    old = InviteLedger()
+    old.record_invite_error(err(1, ANA, 30))  # outside the 24 h window
+    old.record_invite_error(err(1, BEN, 4))
+    assert old.record_invite_error(err(1, CAL, 2)) is InviteErrorVerdict.PROFILE_BLOCKED
+    other = InviteLedger()  # blocks spread over two senders are not one sender's limit
+    other.record_invite_error(err(1, ANA, 3))
+    other.record_invite_error(err(2, BEN, 2))
+    assert other.record_invite_error(err(1, CAL, 1)) is InviteErrorVerdict.PROFILE_BLOCKED
+    noted = InviteLedger()  # noted refusals are retried bare, not counted
+    for url in (ANA, BEN, CAL, EVE):
+        noted.record_invite_error(err(1, url, 1, had_note=True))
+    assert noted.full_until(1, NOW) is None
+
+
+def test_unknown_codes_and_bad_inputs():
+    ledger = InviteLedger()
+    assert ledger.record_invite_error(err(1, ANA, 1, "errors/whatever")) is (
+        InviteErrorVerdict.UNMAPPED
+    )
+    assert ledger.blocked_profiles(NOW) == set() and ledger.full_until(1, NOW) is None
+    assert invite_error_code(" Errors/Already_Invited_Recently ") == "already_invited_recently"
+    assert invite_error_code(None) == ""
+    with pytest.raises(ValueError):
+        ledger.record_invite_error(err(1, "https://www.linkedin.com/company/x-example", 1))
+    with pytest.raises(ValueError):
+        InviteError(1, ANA, "cannot_resend_yet", datetime(2026, 11, 17))
+    with pytest.raises(ValueError):
+        InvitePolicy(week_starts=7)
+    with pytest.raises(ValueError):
+        InvitePolicy(distinct_block_threshold=1)
+    sunday = InvitePolicy(week_starts=6)
+    assert sunday.full_until(NOW) == datetime(2026, 11, 22, tzinfo=UTC)
+    monday = datetime(2026, 11, 23, 0, 0, tzinfo=UTC)
+    assert InvitePolicy().full_until(monday) == datetime(2026, 11, 30, tzinfo=UTC)

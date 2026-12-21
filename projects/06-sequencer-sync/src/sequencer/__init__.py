@@ -2,7 +2,17 @@
 
 from .adapters import HttpRequest, InstantlyAdapter, LemlistAdapter, SmartleadAdapter
 from .campaigns import AmbiguousCampaign, CampaignError, CampaignNotFound, resolve_campaign
-from .invites import InviteLedger, InvitePolicy, InviteRecord, InviteStatus, SweepPlan
+from .invites import (
+    InviteError,
+    InviteErrorVerdict,
+    InviteLedger,
+    InvitePolicy,
+    InviteRecord,
+    InviteStatus,
+    SenderLimit,
+    SweepPlan,
+    invite_error_code,
+)
 from .linkedin import (
     AddLeadsCounts,
     Held,
@@ -50,11 +60,15 @@ from .suppression import SuppressionHit, SuppressionList, SuppressionReason
 from .transport import UrllibTransport
 
 __all__ = [
+    "InviteError",
+    "InviteErrorVerdict",
     "InviteLedger",
     "InvitePolicy",
     "InviteRecord",
     "InviteStatus",
+    "SenderLimit",
     "SweepPlan",
+    "invite_error_code",
     "IncompleteRead",
     "InstantlyMembers",
     "MemberPage",
