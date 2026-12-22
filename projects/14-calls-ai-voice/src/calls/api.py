@@ -27,6 +27,8 @@
                                             `ai_voice_agent.*` -> voice
                                             attempt + task (`calls.voice_intake`)
                                             (body `token`, not the bearer token)
+``POST /v1/calls/aircall/deferred/replay``  AI-voice events parked during a claimed send
+                                            -> applied (also run after each voice tick)
 ``GET  /v1/calls/holds``                    stored e-mail holds, ``state`` / ``task_id`` filter
 ``GET  /v1/calls/holds/outbox``             queued vendor requests, ``state`` filter
                                             (``failed`` = review list)
@@ -50,7 +52,8 @@ Status codes, chosen for n8n's HTTP Request node:
   outcome on a cancelled task — the lead unsubscribed while the rep was dialling), a
   queue-sync tick while another one holds the tick lock (nothing was read or called), or a
   resolution for a voice attempt that already has an answer or is being sent right now;
-- 503 the queue sync, the voice dispatch or the Aircall intake is not configured; 422 a request that
+- 503 the queue sync or the voice dispatch is not configured, or the Aircall intake has no
+  webhook token (with a token, every authenticated webhook is a 200); 422 a request that
   cannot be processed as sent (unknown outcome, naive time, callback in the past);
 - 401 missing or wrong bearer token.
 
@@ -494,7 +497,12 @@ def create_app(
         req = req or VoiceDispatchRequest()
         as_of = req.as_of or datetime.now(UTC)
         _aware(as_of, "as_of")
-        return dispatch_due(store, voice, voice_rep, as_of, limit=req.limit, contexts=req.contexts)
+        report = dispatch_due(
+            store, voice, voice_rep, as_of, limit=req.limit, contexts=req.contexts
+        )
+        replay = _replay_deferred()  # events Aircall sent while this tick held a claim
+        report["deferred_replay"] = replay["counts"]
+        return report
 
     @app.get("/v1/calls/voice/attempts", dependencies=auth)
     def voice_attempts(
@@ -537,9 +545,11 @@ def create_app(
     @app.post("/v1/calls/aircall/webhook")
     def aircall_webhook(payload: Annotated[dict[str, Any], Body()]) -> dict:
         """Aircall cannot send a bearer header: it puts the webhook token in the body.
-        Anything authenticated gets a 200 (Aircall retries non-2xx and disables the hook
-        after repeated failures), with what happened in `action` — except an AI-voice event
-        for an attempt whose send is claimed right now: 409, so Aircall redelivers it."""
+        Anything authenticated gets a 200 with what happened in `action`: Aircall counts
+        every non-2xx or > 5 s answer and disables the webhook after 50 (R6 2026-12-22).
+        An AI-voice event for an attempt whose send is claimed right now is parked
+        (`deferred`) and applied by the next replay; a half-configured intake answers
+        `ignored`. Only a missing token (nothing to check against) is a 503."""
         if not aircall_token:
             raise HTTPException(503, "Aircall intake is not configured")
         if not verify_token(payload.get("token"), aircall_token):
@@ -547,7 +557,11 @@ def create_app(
         if str(payload.get("event", "")).startswith("ai_voice_agent."):
             return _voice_webhook(payload)
         if tag_map is None:
-            raise HTTPException(503, "Aircall disposition intake is not configured")
+            return {
+                "action": "ignored",
+                "event": payload.get("event"),
+                "reason": "disposition intake is not configured (CALLS_AIRCALL_TAG_MAP)",
+            }
         try:
             call = parse_aircall(payload)
         except PayloadError as exc:
@@ -576,9 +590,21 @@ def create_app(
         first, result = store.apply_voice_webhook(
             event, voice.provider.name, voice_rep, end_reasons, datetime.now(UTC), summary_map
         )
-        if result.get("action") == "claimed":
-            raise HTTPException(409, "a send for this attempt is in progress; redeliver")
         return result if first else {**result, "duplicate": True}
+
+    def _replay_deferred() -> dict:
+        assert voice is not None and voice_rep
+        return store.replay_deferred_voice(
+            voice.provider.name, voice_rep, end_reasons, datetime.now(UTC), summary_map
+        )
+
+    @app.post("/v1/calls/aircall/deferred/replay", dependencies=auth)
+    def replay_deferred() -> dict:
+        """Apply AI-voice events parked during a claimed send (the voice dispatch route
+        also does this after each tick). `counts.deferred` = still claimed, kept."""
+        if voice is None or not voice_rep:
+            raise HTTPException(503, "voice dispatch is not configured (CALLS_VOICE_AGENT_ID)")
+        return _replay_deferred()
 
     def _holds_on() -> HoldPlanner:
         if hold_planner is None:

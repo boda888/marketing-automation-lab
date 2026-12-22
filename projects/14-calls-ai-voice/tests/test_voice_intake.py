@@ -10,9 +10,10 @@ import pytest
 from calls import CallStore, EngagementEvent, Lead
 from calls.api import create_app
 from calls.dispositions import PayloadError, TagMap
+from calls.store import event_from_doc, event_to_doc
 from calls.voice import FakeVoiceProvider, VoiceAttempt, VoiceDispatcher
 from calls.voice_batch import dispatch_due
-from calls.voice_intake import EndReasonMap, match_attempt, parse_ai_voice
+from calls.voice_intake import EndReasonMap, VoiceCallEvent, match_attempt, parse_ai_voice
 from fastapi.testclient import TestClient
 
 T0 = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)
@@ -21,6 +22,7 @@ VOICE = "ai-voice"
 AGENT = "agent-1"
 TOKEN = "api-token-0123456789"
 HOOK = "hook-token-abcdef"
+AUTH_H = {"Authorization": f"Bearer {TOKEN}"}
 CALL = 9001
 END_MAP = {"answered": "connected", "disconnected": "callback", "caller_hung_up": "no_answer"}
 
@@ -250,8 +252,11 @@ def test_ignored_unmatched_and_auth(store):
     bad = ai("ai_voice_agent.started")
     bad["data"]["created_at"] = "yesterday"
     assert post(client, bad).json()["action"] == "rejected"
-    # no tag map: call.* events still need one, AI-voice events do not
-    assert post(client, {"event": "call.tagged", "token": HOOK, "data": {}}).status_code == 503
+    # no tag map: call.* events are ignored with a 200 (a 503 would count toward Aircall's
+    # 50-failure webhook disable), AI-voice events do not need one
+    r = post(client, {"event": "call.tagged", "token": HOOK, "data": {}})
+    assert r.status_code == 200
+    assert r.json()["action"] == "ignored" and "CALLS_AIRCALL_TAG_MAP" in r.json()["reason"]
     assert store.voice_attempts()[0].state == "queued"
 
 
@@ -280,15 +285,90 @@ class WebhookDuringSend(FakeVoiceProvider):
         return result
 
 
-def test_webhook_during_a_claimed_send_is_409_then_processed(store):
+def test_webhook_during_a_claimed_send_is_deferred_then_redelivery_applies_it(store):
     now = datetime.now(UTC)
     provider = WebhookDuringSend(statuses=[])
     provider.client = app(store, provider)
     seed(store, Lead("l1", P1, VOICE), now)
     rep = dispatch_due(store, VoiceDispatcher(provider, AGENT), VOICE, now)
     assert rep["counts"] == {"created": 1}
-    assert provider.statuses == [409]
+    assert provider.statuses == [200]  # never a non-2xx toward Aircall's disable count
     assert store.voice_attempts()[0].state == "queued"  # dispatch's answer was not lost
+    [(parked, _, tries)] = store.deferred_voice_events()
+    assert (parked.key, tries) == ("aircall_ai:9001:started", 1)
+    # Aircall redelivers anyway (at-least-once): processed, and the parked copy is dropped
     r = post(provider.client, ai("ai_voice_agent.started", started=now)).json()
     assert r["action"] == "recorded" and "duplicate" not in r
     assert store.voice_attempts()[0].call_id == "9001"
+    assert store.deferred_voice_events() == []
+
+
+def test_deferred_event_is_replayed_by_the_route_once_the_claim_ends(store):
+    now = datetime.now(UTC)
+    provider = WebhookDuringSend(statuses=[])
+    client = provider.client = app(store, provider)
+    seed(store, Lead("l1", P1, VOICE), now)
+    dispatch_due(store, VoiceDispatcher(provider, AGENT), VOICE, now)
+    assert provider.statuses == [200] and len(store.deferred_voice_events()) == 1
+    r = client.post("/v1/calls/aircall/deferred/replay", headers=AUTH_H)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["counts"] == {"recorded": 1} and body["results"][0]["call_id"] == "9001"
+    assert store.voice_attempts()[0].call_id == "9001"
+    assert store.deferred_voice_events() == []
+    # a late Aircall redelivery of the same event is a stored duplicate, nothing moves
+    late = post(client, ai("ai_voice_agent.started", started=now)).json()
+    assert late["duplicate"] is True
+    again = client.post("/v1/calls/aircall/deferred/replay", headers=AUTH_H).json()
+    assert again == {"counts": {}, "results": []}
+    assert client.post("/v1/calls/aircall/deferred/replay").status_code == 401
+
+
+def test_replay_keeps_an_event_while_the_claim_is_live_and_drops_a_processed_one(store):
+    provider = FakeVoiceProvider()
+    queued(store, provider)
+    key = store.voice_attempts()[0].idempotency_key
+    with store._write() as db:  # a dispatch is sending this attempt right now
+        db.execute("UPDATE voice_attempts SET claim_until = ? WHERE idempotency_key = ?",
+                   ((T0 + timedelta(hours=1)).timestamp(), key))  # fmt: skip
+    event = parse_ai_voice(ai("ai_voice_agent.started"))
+    first, r = store.apply_voice_webhook(event, provider.name, VOICE, None, T0)
+    assert first and r["action"] == "deferred"
+    store.apply_voice_webhook(event, provider.name, VOICE, None, T0)  # redelivered, still claimed
+    assert [n for _, _, n in store.deferred_voice_events()] == [2]
+    still = store.replay_deferred_voice(provider.name, VOICE, None, T0)
+    assert still["counts"] == {"deferred": 1} and len(store.deferred_voice_events()) == 1
+    # the event is processed by another path while parked (e.g. the route after the claim);
+    # the replay then only drops the parked copy
+    with store._write() as db:
+        db.execute("INSERT INTO processed_keys (key, result) VALUES (?, ?)",
+                   (event.key, '{"action": "recorded"}'))  # fmt: skip
+    after = T0 + timedelta(hours=2)
+    done = store.replay_deferred_voice(provider.name, VOICE, None, after)
+    assert done["counts"] == {"duplicate": 1} and store.deferred_voice_events() == []
+
+
+def test_event_doc_round_trip_keeps_answers_and_times():
+    ended = parse_ai_voice(ai("ai_voice_agent.ended", reason="answered"))
+    assert event_from_doc(event_to_doc(ended)) == ended
+    summary = VoiceCallEvent(
+        "summary", "9001", AGENT, None, T0, T0 + timedelta(minutes=4),
+        answers={"book_meeting": "yes", "slots": ["mon", "tue"]},
+    )  # fmt: skip
+    assert event_from_doc(event_to_doc(summary)) == summary
+
+
+def test_voice_dispatch_route_replays_what_its_own_tick_deferred(store):
+    now = datetime.now(UTC)
+    provider = WebhookDuringSend(statuses=[])
+    client = provider.client = app(store, provider)
+    seed(store, Lead("l1", P1, VOICE), now)
+    r = client.post("/v1/calls/voice/dispatch", json={"as_of": now.isoformat()}, headers=AUTH_H)
+    assert r.status_code == 200 and provider.statuses == [200]
+    assert r.json()["counts"] == {"created": 1}
+    assert r.json()["deferred_replay"] == {"recorded": 1}
+    attempt = store.voice_attempts()[0]
+    assert (attempt.state, attempt.call_id) == ("in_progress", "9001")
+    assert store.deferred_voice_events() == []
+    no_voice = TestClient(create_app(store, TOKEN, aircall_token=HOOK))
+    assert no_voice.post("/v1/calls/aircall/deferred/replay", headers=AUTH_H).status_code == 503

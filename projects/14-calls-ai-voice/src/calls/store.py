@@ -167,6 +167,12 @@ CREATE TABLE IF NOT EXISTS processed_keys (
     key    TEXT PRIMARY KEY,
     result TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS deferred_voice_events (
+    key         TEXT PRIMARY KEY,
+    doc         TEXT NOT NULL,
+    deferred_at TEXT NOT NULL,
+    tries       INTEGER NOT NULL DEFAULT 1
+);
 """
 
 
@@ -271,6 +277,38 @@ def attempt_from_doc(doc: str) -> VoiceAttempt:
         call_id=d.get("call_id"),
         end_reason=d.get("end_reason"),
         escalation_reason=d.get("escalation_reason"),
+    )
+
+
+def event_to_doc(event: VoiceCallEvent) -> str:
+    return json.dumps(
+        {
+            "event": event.event,
+            "call_id": event.call_id,
+            "agent_id": event.agent_id,
+            "number": event.number,
+            "started_at": _iso(event.started_at),
+            "at": _iso(event.at),
+            "end_reason": event.end_reason,
+            "escalation_reason": event.escalation_reason,
+            "answers": dict(event.answers) if event.answers is not None else None,
+        },
+        sort_keys=True,
+    )
+
+
+def event_from_doc(doc: str) -> VoiceCallEvent:
+    d = json.loads(doc)
+    return VoiceCallEvent(
+        event=d["event"],
+        call_id=d["call_id"],
+        agent_id=d["agent_id"],
+        number=d["number"],
+        started_at=datetime.fromisoformat(d["started_at"]),
+        at=datetime.fromisoformat(d["at"]),
+        end_reason=d.get("end_reason"),
+        escalation_reason=d.get("escalation_reason"),
+        answers=d.get("answers"),
     )
 
 
@@ -844,8 +882,11 @@ class CallStore:
         """One `ai_voice_agent.*` webhook in one transaction: dedupe on the event key, match
         the attempt (`calls.voice_intake.match_attempt`), move it and its task, store the
         result. Returns `(False, stored result)` for a redelivery. A matched attempt whose
-        send is claimed after `at` gives `(True, {"action": "claimed"})` and writes nothing,
-        not even the key, so a redelivery is processed once the dispatch has committed."""
+        send is claimed after `at` gives `(True, {"action": "deferred"})`: the event is kept
+        in `deferred_voice_events` (not the key, nor any state), so the dispatch's answer is
+        not overwritten and `replay_deferred_voice` — or Aircall's own redelivery — applies
+        it once the dispatch has committed. Answering Aircall 200 here instead of 409 keeps
+        the failure off the count that disables the webhook (R6 2026-12-22)."""
         with self._write() as db:
             row = db.execute(
                 "SELECT result FROM processed_keys WHERE key = ?", (event.key,)
@@ -866,10 +907,17 @@ class CallStore:
             else:
                 _, doc, claim = rows[attempt.idempotency_key]
                 if claim is not None and claim > at.timestamp():
+                    db.execute(
+                        "INSERT INTO deferred_voice_events (key, doc, deferred_at) "
+                        "VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET "
+                        "tries = tries + 1",
+                        (event.key, event_to_doc(event), at.isoformat()),
+                    )
                     return True, {
                         "call_id": event.call_id,
                         "event": event.event,
-                        "action": "claimed",
+                        "action": "deferred",
+                        "reason": "a send for this attempt is in progress",
                         "idempotency_key": attempt.idempotency_key,
                     }
                 engine, snapshot = self._load_engine(db)
@@ -883,4 +931,43 @@ class CallStore:
                 "INSERT INTO processed_keys (key, result) VALUES (?, ?)",
                 (event.key, json.dumps(result, sort_keys=True)),
             )
+            db.execute("DELETE FROM deferred_voice_events WHERE key = ?", (event.key,))
             return True, result
+
+    def deferred_voice_events(self) -> list[tuple[VoiceCallEvent, datetime, int]]:
+        """Events parked by `apply_voice_webhook` during a claimed send, oldest first, with
+        when they were first deferred and how often they were seen claimed."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT doc, deferred_at, tries FROM deferred_voice_events "
+                "ORDER BY deferred_at, key"
+            ).fetchall()
+        return [(event_from_doc(d), datetime.fromisoformat(t), n) for d, t, n in rows]
+
+    def replay_deferred_voice(
+        self,
+        provider: str,
+        voice_rep: str,
+        end_map: EndReasonMap | None,
+        at: datetime,
+        summary_map: SummaryMap | None = None,
+    ) -> dict[str, Any]:
+        """Apply every parked event whose send claim has ended; one transaction per event,
+        so a crash midway loses nothing. An event Aircall redelivered and the route already
+        processed meanwhile is dropped as `duplicate`. Returns counts per result action
+        (`deferred` = still claimed, retried on the next replay) and the results."""
+        results: list[dict[str, Any]] = []
+        for event, _, _ in self.deferred_voice_events():
+            first, result = self.apply_voice_webhook(
+                event, provider, voice_rep, end_map, at, summary_map
+            )
+            if not first:
+                with self._write() as db:
+                    db.execute("DELETE FROM deferred_voice_events WHERE key = ?", (event.key,))
+                result = {**result, "duplicate": True}
+            results.append(result)
+        counts: dict[str, int] = {}
+        for r in results:
+            name = "duplicate" if r.get("duplicate") else str(r.get("action"))
+            counts[name] = counts.get(name, 0) + 1
+        return {"counts": counts, "results": results}

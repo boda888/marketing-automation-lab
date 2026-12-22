@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.18** (2026-12-17) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.19** (2026-12-22) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -268,9 +268,15 @@ to `ai_voice_agent.started` + `.ended` + `.escalated` + `.summary`; they reach
 - Deduped on `call_id + event` (redelivery -> stored result + `duplicate: true`); final
   states never move back (`started` after `ended` -> `stale`); a task closed meanwhile ->
   `late`; a task reassigned off the voice rep -> `needs_review`.
-- An event for an attempt whose send is claimed right now -> **409** and nothing written, so
-  Aircall redelivers after the dispatch has committed its answer (otherwise the dispatch
-  would write over the webhook's state).
+- An event for an attempt whose send is claimed right now -> **200 `deferred`** (0.0.19):
+  the event is parked in `deferred_voice_events` and nothing else is written, so the
+  dispatch's answer is not overwritten. The voice dispatch route replays parked events
+  after each tick (`deferred_replay` counts in its report) and
+  `POST /v1/calls/aircall/deferred/replay` does it on demand; an Aircall redelivery that
+  arrives first is applied normally and drops the parked copy. Until 0.0.18 this was a 409,
+  but Aircall counts every non-2xx (and every answer slower than 5 s) and disables the
+  webhook after 50 failures, retrying failed events for 12 h (open-source integrations
+  quoting the Aircall reference, R6 2026-12-22 — not developer.aircall.io itself).
 
 - `summary` (0.0.16): `extracted_data` (answers to the agent's intake questions) through
   `CALLS_VOICE_SUMMARY_MAP` (JSON `{field: {answer: outcome}}`, outcomes only `meeting` /
@@ -416,7 +422,8 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
 | `POST /v1/calls/queue/plan` | `{as_of, queues: {rep: [{id, number, called, created_at}]}}` → `released` (due callbacks moved back to CALL) and the plan: `add`, `remove` (with reason), `map_upserts`, `conflicts`, `awaiting_outcome`, `foreign` |
 | `POST /v1/calls/queue/commit` | `{rows}` → the map rows written; a row is rejected unless its task exists and it matches that task's lead and phone |
 | `POST /v1/calls/queue/sync` | `{as_of?}` → one Aircall Power Dialer tick (the CLI's report, `counts` included); 409 while another tick holds the lock; 503 until the Aircall sync is configured |
-| `POST /v1/calls/voice/dispatch` | `{as_of?, limit?, contexts?}` → one AI-voice tick (see above); 503 until voice is configured |
+| `POST /v1/calls/voice/dispatch` | `{as_of?, limit?, contexts?}` → one AI-voice tick (see above) plus `deferred_replay` counts; 503 until voice is configured |
+| `POST /v1/calls/aircall/deferred/replay` | AI-voice events parked during a claimed send → applied; `counts` per action (`deferred` = still claimed, kept; `duplicate` = processed meanwhile, dropped); 503 until voice is configured |
 | `GET /v1/calls/voice/attempts` | `?state=&limit=` → the voice attempt ledger with `claimed` per row |
 | `GET /v1/calls/holds` | `?state=&task_id=` → stored e-mail holds; 503 while holds are off |
 | `GET /v1/calls/holds/outbox` | `?state=pending\|sent\|failed&limit=` → queued vendor requests (`failed` = review) |
@@ -520,8 +527,9 @@ in 09: `PUT /v1/watchdog/checks/calls-queue-sync {"period_seconds": 300, "grace_
 
 `POST /v1/calls/aircall/webhook` takes Aircall `call.tagged` and `call.ended` events. Aircall
 sends no signature and no custom header: the body carries the webhook's `token`, which is
-compared in constant time (`CALLS_AIRCALL_WEBHOOK_TOKEN`; the route answers 503 until it and
-a tag map are configured). Facts from the hookdeck `aircall-webhooks` skill (read
+compared in constant time (`CALLS_AIRCALL_WEBHOOK_TOKEN`; the route answers 503 only while
+no token is set — with a token but no tag map, `call.*` events get 200 `ignored`, so a
+half-configured service does not burn the webhook's 50-failure budget). Facts from the hookdeck `aircall-webhooks` skill (read
 2026-12-07; developer.aircall.io unreachable from the run environment): 5 s timeout,
 at-least-once and unordered delivery, retries then auto-disable on repeated failures. So
 every authenticated request gets a 200 with what happened in `action`:
