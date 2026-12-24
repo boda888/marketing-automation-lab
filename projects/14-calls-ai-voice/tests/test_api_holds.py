@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from calls import CallStore
 from calls.api import app_from_env, create_app, hold_planner_from_env
-from calls.hold import HoldPlanner
+from calls.hold import HoldPlanner, relay_result
 from fastapi.testclient import TestClient
 
 T0 = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
@@ -182,3 +182,45 @@ def test_app_from_env_turns_holds_on(monkeypatch, tmp_path):
     monkeypatch.setenv("CALLS_HOLD_CAMPAIGNS", "101")
     app = TestClient(app_from_env())
     assert app.get("/v1/calls/holds", headers=AUTH).json() == {"holds": [], "count": 0}
+
+
+@pytest.mark.parametrize(
+    ("status", "result"),
+    [(200, "sent"), (204, "sent"), (None, "retry"), (408, "retry"), (425, "retry"),
+     (429, "retry"), (500, "retry"), (503, "retry"), (400, "failed"), (401, "failed"),
+     (404, "failed"), (422, "failed"), (302, "failed")],
+)  # fmt: skip
+def test_relay_result_classifies_vendor_answers(status, result):
+    assert relay_result(status) == result
+
+
+def test_relay_result_rejects_non_status_values():
+    for bad in (0, 99, 600):
+        with pytest.raises(ValueError):
+            relay_result(bad)
+
+
+def test_result_route_classifies_a_vendor_status(client, store):
+    open_task(client)
+    [claimed] = post(client, "/v1/calls/holds/outbox/claim").json()["items"]
+    url = f"/v1/calls/holds/outbox/{claimed['id']}/result"
+    assert post(client, url, {}).status_code == 422  # neither field
+    both = {"result": "sent", "status_code": 200}
+    assert post(client, url, both).status_code == 422
+    assert post(client, url, {"status_code": 700}).status_code == 422
+    lost = post(client, url, {"status_code": None, "error": "no answer"})
+    assert lost.status_code == 200 and lost.json()["state"] == "pending"  # null = no answer
+    [again] = post(client, "/v1/calls/holds/outbox/claim").json()["items"]
+    r = post(client, url, {"status_code": 429, "error": "HTTP 429"})
+    assert (again["id"], r.json()["state"], r.json()["attempts"]) == (claimed["id"], "pending", 2)
+    post(client, "/v1/calls/holds/outbox/claim")
+    done = post(client, url, {"status_code": 200})
+    assert done.json()["state"] == "sent" and done.json()["last_error"] is None
+
+
+def test_result_route_fails_a_refused_request(client, store):
+    open_task(client)
+    [claimed] = post(client, "/v1/calls/holds/outbox/claim").json()["items"]
+    url = f"/v1/calls/holds/outbox/{claimed['id']}/result"
+    r = post(client, url, {"status_code": 404, "error": "HTTP 404"})
+    assert (r.json()["state"], r.json()["last_error"]) == ("failed", "HTTP 404")

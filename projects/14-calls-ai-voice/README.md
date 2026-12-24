@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.19** (2026-12-22) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.20** (2026-12-24) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -19,7 +19,9 @@ ledger persisted in the store with a claim committed before every create request
 authenticated `POST /v1/calls/voice/dispatch` tick over the voice rep's tasks, plus routes
 for a person to read the ledger and resolve an `outcome_unknown` attempt without SQL; and
 leased e-mail holds stored with the task change, their vendor requests in an outbox that
-the API opens, ends and hands to a relay.
+the API opens, ends and hands to a relay — an n8n schedule
+([`n8n/hold-relay-tick.json`](n8n/hold-relay-tick.json)) that sends them through the
+sequencer's API and reports the vendor's status code back.
 
 ## What exists
 
@@ -376,9 +378,36 @@ for item in store.claim_hold_actions(now):         # relay: oldest pending reque
 - the outcome route ends every hold the task placed (a meeting after the lease ran out
   still stops the lead in that campaign) and lists them in `holds`;
 - a stop fact (`cancelled` decision) ends the task's holds with no vendor request;
-- the relay (an n8n schedule, not shipped yet) calls `POST /v1/calls/holds/expire`, then
-  `POST /v1/calls/holds/outbox/claim`, sends each `request` with the sequencer's
-  credentials and posts `sent` / `retry` / `failed` to `…/outbox/{id}/result`.
+- the relay calls `POST /v1/calls/holds/expire`, then `POST /v1/calls/holds/outbox/claim`,
+  sends each `request` with the sequencer's credentials and posts the answer to
+  `…/outbox/{id}/result`: its own verdict (`result: sent | retry | failed`) or just the
+  vendor's `status_code` (`null` = no answer), which the service classifies with
+  `calls.hold.relay_result` — 2xx `sent`; no answer, 408 / 425 / 429 or 5xx `retry` (a
+  re-send is safe: pause / resume / stop set a state); any other 4xx `failed`, for review
+  (0.0.20).
+
+**The n8n relay (0.0.20).** [`n8n/hold-relay-tick.json`](n8n/hold-relay-tick.json) runs
+every 5 minutes: expire → claim (`limit` 4) → nothing due? ping → one item per request →
+Switch by vendor → one HTTP Request node per sequencer with its own n8n credential
+(Smartlead **Query Auth** `api_key`, lemlist **Basic Auth** with an empty user and the key as
+password, Instantly **Bearer Auth**), method / path / query / body taken from the item →
+post the status code back → count `sent` / `retry` / `failed` / `unreported`.
+
+- Vendor calls never retry in n8n and never fail the run (`onError: continueRegularOutput`,
+  `neverError`): every answer, or its absence, goes to the service, which owns the attempt
+  count (5 unknown answers → `failed`).
+- `limit` × (vendor timeout 15 s + result timeout 10 s) stays under the 2-minute claim, so
+  the next tick cannot claim a request this one still holds; the test checks the sum.
+- A vendor with no branch (the Switch fallback) is reported `failed`, never dropped — a
+  dropped item would be claimed again forever.
+- The error text sent back is `HTTP <code>` only (a vendor body can echo the lead's
+  e-mail); the alert carries counts and the review link (`…/holds/outbox?state=failed`).
+- A tick that ran pings 09's watchdog check `calls-hold-relay` (configure
+  `period_seconds: 300, grace_seconds: 900`); 401 / 422 / 503 (holds off) / 5xx from the
+  service go to Stop and Error.
+- Checked offline only: the structure, the expressions' Python mirrors and the service's
+  answers in `tests/test_n8n_hold_relay.py`. Not run in a live n8n and not sent to any
+  sequencer; the node parameter names were read from `n8n-nodes-base` 3.7.5.
 
 Not wired yet: outcomes from Aircall tags and AI-voice summaries (the lease still ends those
 holds), and the vendor's paused-leads read for `reconcile`.
@@ -429,7 +458,7 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
 | `GET /v1/calls/holds/outbox` | `?state=pending\|sent\|failed&limit=` → queued vendor requests (`failed` = review) |
 | `POST /v1/calls/holds/expire` | `{as_of?}` → lapsed leases released, resumes queued |
 | `POST /v1/calls/holds/outbox/claim` | `{limit?}` → requests to send now: oldest pending per lead, claimed for 2 min by the server's clock |
-| `POST /v1/calls/holds/outbox/{id}/result` | `{result: sent \| retry \| failed, error?}`; 404 unknown, 409 already finished |
+| `POST /v1/calls/holds/outbox/{id}/result` | `{result: sent \| retry \| failed, error?}` or `{status_code: int \| null, error?}` (classified by the service); exactly one of the two, else 422; 404 unknown, 409 already finished |
 | `POST /v1/calls/voice/attempts/{key}/resolve` | `{resolution: not_placed \| adopt, note, call_id?, provider_status?}` → the resolved attempt; 404 / 409 / 422 |
 
 - **Plan, then commit.** Planning writes nothing to the phone map. The workflow makes the

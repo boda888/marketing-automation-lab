@@ -49,6 +49,31 @@ ACTIONS = ("pause", "resume", "stop", "none")
 # (@instantlyai/cli 0.3.0: meeting_booked 2, not_interested -1).
 INSTANTLY_STOP_STATUS = {"meeting": 2, "not_interested": -1, "do_not_call": -1}
 
+# Vendor answers that say "not now" rather than "no": the request may or may not have
+# landed, so the relay re-sends it (bounded by the outbox's max attempts).
+RETRY_STATUSES = frozenset({408, 425, 429})
+
+
+def relay_result(status_code: int | None) -> str:
+    """Outbox result for the vendor's HTTP answer to a hold request.
+
+    - 2xx -> `sent`;
+    - no answer (timeout, connection error: `None`), 408 / 425 / 429 or 5xx -> `retry`
+      (pause / resume / stop set a state, so a re-send is safe);
+    - anything else (400 / 401 / 403 / 404 / 422 …) -> `failed`, a refusal for review:
+      re-sending a request the vendor rejected, or with a broken credential, only burns
+      attempts.
+    """
+    if status_code is None:
+        return "retry"
+    if not 100 <= status_code <= 599:
+        raise ValueError(f"not an HTTP status code: {status_code}")
+    if 200 <= status_code < 300:
+        return "sent"
+    if status_code >= 500 or status_code in RETRY_STATUSES:
+        return "retry"
+    return "failed"
+
 
 @dataclass(frozen=True)
 class SequenceRef:

@@ -35,7 +35,10 @@
 ``POST /v1/calls/holds/expire``             {as_of?} -> lapsed leases released, resumes queued
 ``POST /v1/calls/holds/outbox/claim``       {limit?} -> requests for the relay to send
                                             (oldest pending per lead, claimed)
-``POST /v1/calls/holds/outbox/{id}/result`` {result: sent | retry | failed, error?}
+``POST /v1/calls/holds/outbox/{id}/result`` {result: sent | retry | failed, error?} or
+                                            {status_code: int | null, error?} classified
+                                            by the service (2xx sent; null / 408 / 425 /
+                                            429 / 5xx retry; other 4xx failed)
 ``GET  /healthz``
 
 E-mail holds are off unless the app gets a ``HoldPlanner`` (``CALLS_HOLD_CAMPAIGNS``). Then an
@@ -82,7 +85,7 @@ from .aircall import AircallQueueClient, Transport
 from .aircall_voice import AircallVoiceProvider
 from .cli import ConfigError, SyncConfig, config_from_env, run_tick
 from .dispositions import PayloadError, TagMap, apply_disposition, parse_aircall, verify_token
-from .hold import HoldAction, HoldPlanner, OutboxItem, SequenceRef
+from .hold import HoldAction, HoldPlanner, OutboxItem, SequenceRef, relay_result
 from .hours import CallingHours
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
 from .store import HOLD_RESULTS, CallStore, task_to_doc
@@ -139,7 +142,11 @@ class HoldClaimRequest(BaseModel):
 
 
 class HoldResultIn(BaseModel):
-    result: str
+    """Either the relay's own verdict (`result`) or the vendor's HTTP status (`status_code`,
+    `null` = no answer) for the service to classify with `calls.hold.relay_result`."""
+
+    result: str | None = None
+    status_code: int | None = Field(default=None, ge=100, le=599)
     error: str | None = Field(default=None, max_length=500)  # status code + vendor message
 
 
@@ -659,10 +666,14 @@ def create_app(
     @app.post("/v1/calls/holds/outbox/{item_id}/result", dependencies=auth)
     def hold_result(item_id: int, body: HoldResultIn) -> dict:
         _holds_on()
-        if body.result not in HOLD_RESULTS:
+        given = {"result", "status_code"} & body.model_fields_set
+        if len(given) != 1:
+            raise HTTPException(422, "give exactly one of result or status_code")
+        result = body.result if "result" in given else relay_result(body.status_code)
+        if result not in HOLD_RESULTS:
             raise HTTPException(422, f"result must be one of {HOLD_RESULTS}")
         try:
-            item = store.finish_hold_action(item_id, body.result, datetime.now(UTC), body.error)
+            item = store.finish_hold_action(item_id, result, datetime.now(UTC), body.error)
         except KeyError:
             raise HTTPException(404, f"unknown outbox item {item_id}") from None
         except ValueError as exc:

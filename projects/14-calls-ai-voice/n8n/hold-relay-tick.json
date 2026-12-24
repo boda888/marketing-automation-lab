@@ -1,0 +1,841 @@
+{
+  "name": "14 calls: e-mail hold relay",
+  "nodes": [
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000001",
+      "name": "Every 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "notes": "Around the clock: a lapsed lease must resume the lead even at night. The claim lease (2 min, server clock) keeps two overlapping ticks from sending the same request."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "as-calls_url",
+              "name": "calls_url",
+              "value": "http://calls:8014",
+              "type": "string"
+            },
+            {
+              "id": "as-reliability_url",
+              "name": "reliability_url",
+              "value": "http://reliability:8009",
+              "type": "string"
+            },
+            {
+              "id": "as-alert_url",
+              "name": "alert_url",
+              "value": "https://alerts.ops.example/hooks/n8n",
+              "type": "string"
+            },
+            {
+              "id": "as-limit",
+              "name": "limit",
+              "value": 4,
+              "type": "number"
+            },
+            {
+              "id": "as-smartlead_url",
+              "name": "smartlead_url",
+              "value": "https://server.smartlead.ai/api/v1",
+              "type": "string"
+            },
+            {
+              "id": "as-lemlist_url",
+              "name": "lemlist_url",
+              "value": "https://api.lemlist.com/api",
+              "type": "string"
+            },
+            {
+              "id": "as-instantly_url",
+              "name": "instantly_url",
+              "value": "https://api.instantly.ai/api/v2",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "notes": "limit x (vendor timeout 15 s + result timeout 10 s) must stay under the service's 2-minute claim, or a slow tick's last requests could be claimed again by the next one. Base URLs are the sequencers' public API roots; the paths come from the service (calls.hold.build_request)."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000003",
+      "name": "Expire lapsed holds (POST /v1/calls/holds/expire)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.calls_url }}/v1/calls/holds/expire",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({}) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "notes": "Header Auth credential: Authorization = Bearer <CALLS_API_TOKEN>. Ends holds whose lease ran out and queues their resume in the outbox, in one transaction. No as_of: the service's clock decides."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000004",
+      "name": "Expire ran?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "status-200",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000005",
+      "name": "Claim requests (POST /v1/calls/holds/outbox/claim)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.calls_url }}/v1/calls/holds/outbox/claim",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ limit: $('Config').first().json.limit }) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "notes": "Only the oldest pending request per sequencer lead, so a resume never overtakes its own pause. Each claim counts an attempt; after 5 unknown answers the service marks the request failed. Not retried here: an unanswered claim lapses after 2 minutes and the next tick picks it up."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000006",
+      "name": "Claim ran?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "status-200",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000007",
+      "name": "Anything to send?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "count-gt-0",
+              "leftValue": "={{ $json.body.count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000008",
+      "name": "One item per request",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.items",
+        "include": "noOtherFields",
+        "options": {}
+      }
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000009",
+      "name": "Route by vendor",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "Smartlead",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "vendor-smartlead",
+                    "leftValue": "={{ $json.vendor }}",
+                    "rightValue": "smartlead",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "Lemlist",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "vendor-lemlist",
+                    "leftValue": "={{ $json.vendor }}",
+                    "rightValue": "lemlist",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "Instantly",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "vendor-instantly",
+                    "leftValue": "={{ $json.vendor }}",
+                    "rightValue": "instantly",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "No relay branch"
+        }
+      },
+      "notes": "A vendor without a branch is reported failed (review), never dropped: a dropped item would be claimed again forever."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000010",
+      "name": "Send to Smartlead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        -200
+      ],
+      "parameters": {
+        "method": "={{ $json.request.method }}",
+        "url": "={{ $('Config').first().json.smartlead_url + $json.request.path }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "specifyQuery": "json",
+        "jsonQuery": "={{ JSON.stringify($json.request.query) }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request.body ?? {}) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "notes": "Query Auth credential: Name = api_key, Value = the Smartlead API key (Smartlead reads the key from the query string). The request's own query is merged with it. Never retried in n8n and never fails the run: every answer, or the lack of one, goes to the service, which decides sent / retry / failed."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000011",
+      "name": "Send to Lemlist",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "method": "={{ $json.request.method }}",
+        "url": "={{ $('Config').first().json.lemlist_url + $json.request.path }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "specifyQuery": "json",
+        "jsonQuery": "={{ JSON.stringify($json.request.query) }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request.body ?? {}) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "notes": "Basic Auth credential: user empty, password = the lemlist API key (the same scheme as n8n's own lemlist credential). campaignId comes in the request's query. Never retried in n8n and never fails the run: every answer, or the lack of one, goes to the service, which decides sent / retry / failed."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000012",
+      "name": "Send to Instantly",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "method": "={{ $json.request.method }}",
+        "url": "={{ $('Config').first().json.instantly_url + $json.request.path }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendQuery": true,
+        "specifyQuery": "json",
+        "jsonQuery": "={{ JSON.stringify($json.request.query) }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request.body ?? {}) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "notes": "Bearer Auth credential: the Instantly API v2 key. Only stops (PATCH lt_interest_status) reach Instantly: it has no per-lead pause. Never retried in n8n and never fails the run: every answer, or the lack of one, goes to the service, which decides sent / retry / failed."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000013",
+      "name": "Post result (POST /v1/calls/holds/outbox/{id}/result)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.calls_url }}/v1/calls/holds/outbox/{{ $('One item per request').item.json.id }}/result",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request !== undefined ? { result: 'failed', error: 'no relay branch for vendor ' + $json.vendor } : { status_code: $json.statusCode ?? null, error: $json.statusCode ? 'HTTP ' + $json.statusCode : 'no answer (timeout or connection error)' }) }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "notes": "Sends the vendor's status code, not a verdict: the service classifies it (calls.hold.relay_result: 2xx sent; no answer / 408 / 425 / 429 / 5xx retry; other 4xx failed). The error text is only 'HTTP <code>': a vendor body can echo the lead's e-mail. A result that never arrives leaves the claim to lapse and the request to be re-sent, which is safe because pause / resume / stop set a state."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000014",
+      "name": "Count results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const counts = { sent: 0, retry: 0, failed: 0, unreported: 0 };\nfor (const item of $input.all()) {\n  const state = item.json.statusCode === 200 ? item.json.body.state : null;\n  if (state === 'sent') counts.sent += 1;\n  else if (state === 'pending') counts.retry += 1;\n  else if (state === 'failed') counts.failed += 1;\n  else counts.unreported += 1;\n}\nreturn [{ json: { counts, ok: counts.failed === 0 && counts.unreported === 0 } }];"
+      },
+      "notes": "retry is not an alert by itself (the next tick re-sends); repeated unknown answers end as failed, which is."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000015",
+      "name": "Relay clean?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ok-true",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000016",
+      "name": "Alert: hold relay needs a look",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.alert_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'E-mail hold relay needs a look: a sequencer refused a pause / resume / stop, gave up after repeated unknown answers, or a result did not reach the service. A lead may be e-mailed across an open call task, or stay paused. Execution ' + $execution.id, counts: $json.counts, review: $('Config').first().json.calls_url + '/v1/calls/holds/outbox?state=failed' }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Counts only: the outbox items carry vendor lead ids and the review list is behind the bearer token. Continues on error so the heartbeat still pings."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000017",
+      "name": "Heartbeat ok (POST /v1/watchdog/checks/calls-hold-relay/ping)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.reliability_url }}/v1/watchdog/checks/calls-hold-relay/ping",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ signal: 'ok', execution: $execution.id }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "executeOnce": true,
+      "notes": "Once per tick that ran, with or without requests to send. Configure once in 09: PUT /v1/watchdog/checks/calls-hold-relay {period_seconds: 300, grace_seconds: 900}."
+    },
+    {
+      "id": "c5a9e1f4-0014-4d2b-9e31-000000000018",
+      "name": "Stop: hold relay refused",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        500
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'calls hold relay refused: HTTP ' + $json.statusCode + ' ' + JSON.stringify($json.body) }}"
+      },
+      "notes": "401 / 422 / 503 (holds off: CALLS_HOLD_CAMPAIGNS not set) / 5xx or the service unreachable: a configuration fault. The Error Workflow (09 error-alert) alerts; no ping, so the watchdog also notices."
+    }
+  ],
+  "connections": {
+    "Every 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Expire lapsed holds (POST /v1/calls/holds/expire)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expire lapsed holds (POST /v1/calls/holds/expire)": {
+      "main": [
+        [
+          {
+            "node": "Expire ran?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expire ran?": {
+      "main": [
+        [
+          {
+            "node": "Claim requests (POST /v1/calls/holds/outbox/claim)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: hold relay refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim requests (POST /v1/calls/holds/outbox/claim)": {
+      "main": [
+        [
+          {
+            "node": "Claim ran?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim ran?": {
+      "main": [
+        [
+          {
+            "node": "Anything to send?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: hold relay refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to send?": {
+      "main": [
+        [
+          {
+            "node": "One item per request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Heartbeat ok (POST /v1/watchdog/checks/calls-hold-relay/ping)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per request": {
+      "main": [
+        [
+          {
+            "node": "Route by vendor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by vendor": {
+      "main": [
+        [
+          {
+            "node": "Send to Smartlead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send to Lemlist",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send to Instantly",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post result (POST /v1/calls/holds/outbox/{id}/result)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Smartlead": {
+      "main": [
+        [
+          {
+            "node": "Post result (POST /v1/calls/holds/outbox/{id}/result)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Lemlist": {
+      "main": [
+        [
+          {
+            "node": "Post result (POST /v1/calls/holds/outbox/{id}/result)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Instantly": {
+      "main": [
+        [
+          {
+            "node": "Post result (POST /v1/calls/holds/outbox/{id}/result)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post result (POST /v1/calls/holds/outbox/{id}/result)": {
+      "main": [
+        [
+          {
+            "node": "Count results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count results": {
+      "main": [
+        [
+          {
+            "node": "Relay clean?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Relay clean?": {
+      "main": [
+        [
+          {
+            "node": "Heartbeat ok (POST /v1/watchdog/checks/calls-hold-relay/ping)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert: hold relay needs a look",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert: hold relay needs a look": {
+      "main": [
+        [
+          {
+            "node": "Heartbeat ok (POST /v1/watchdog/checks/calls-hold-relay/ping)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "errorWorkflow": "REPLACE_error_alert_workflow_id",
+    "saveDataErrorExecution": "all"
+  },
+  "pinData": {}
+}
