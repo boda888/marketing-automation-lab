@@ -246,9 +246,11 @@
     "2026-12-21 06 sequencer 0.1.2: InviteLedger no longer reads one `cannot_resend_yet` as sender full — record_invite_error verdicts (retry_bare / profile_blocked / sender_full / unmapped) per R5 2026-12-21, sender_limit with reason + evidence profiles, 429 too_many_requests and 3-distinct-in-24-h rule, Monday UTC reset (week_starts, None = old cooldown); 146 tests.",
     "2026-12-22 research R6: Aircall 120 req/min per company (API reference as quoted; best-practices page says per key — conflict recorded), rate headers maybe only at the limit; webhooks 5 s timeout, at-least-once, 50 failed retries → disabled, 12 h self-re-enable, PUT active without events resets to all events, token-in-body no HMAC; `/dial` pre-fills vs `/calls` rings, 405 = rep busy, v1-only; Power Dialer 404 NOT_FOUND and `+`-less numbers — research/notes/2026-12-22-R6-aircall-rate-limit-webhook-disable-dial.md.",
     "2026-12-22 14 calls 0.0.19: Aircall webhook keeps off the 50-failure auto-disable — claimed-send AI-voice events -> 200 `deferred` + deferred_voice_events table, replayed after each /v1/calls/voice/dispatch tick (`deferred_replay`) and by POST /v1/calls/aircall/deferred/replay (still claimed -> kept, processed meanwhile -> dropped as duplicate); valid token without tag map -> 200 ignored (503 only without a token); 338 tests.",
-    "2026-12-23 research R7: record stage moves are readable over the API — HubSpot propertiesWithHistory (get / list / batch-read body, not search; value, timestamp, sourceType, sourceId), Pipedrive per-deal /changelog (field_key, old / new, time, change_source) with only stage_change_time in lists, Twenty timelineActivity; note + STACK + INSIGHTS + ROADMAP 08 stage-history reader."
+    "2026-12-23 research R7: record stage moves are readable over the API — HubSpot propertiesWithHistory (get / list / batch-read body, not search; value, timestamp, sourceType, sourceId), Pipedrive per-deal /changelog (field_key, old / new, time, change_source) with only stage_change_time in lists, Twenty timelineActivity; note + STACK + INSIGHTS + ROADMAP 08 stage-history reader.",
+    "2026-12-24 fix 07: test_app_from_env_reads_signing_secrets_and_checks_them_at_start signed with the fixed test NOW (2026-12-20 17:00) while app_from_env verifies against the wall clock (±300 s) — red on main since 2026-12-20 ~17:05 (CI failure on every push since); the request is now signed with the current time."
   ],
   "next_steps": [
+    "Research R8 next morning run (still oldest, last_researched unchanged): write the note from the 2026-12-24 run_log findings after re-checking npm dist-tags — SDK 1.32.3 still protocol 2025-11-25; n8n 2.50.18 / 3.7.5 / 3.8.1 all pin SDK 1.32.0 with client capabilities {}; 3.x Server Trigger checkExecutionAdmission refusal = isError tool result; 3.x MCP Client strips null from nullable params (2.50.18 -> string field, enum lost); Claude connector still tool calls only; then ROADMAP 13: no nullable unions in tool schemas, refusals with a stable `refused:` prefix.",
     "14 calls & AI voice (current, 0.0.19 on 2026-12-22: API, Aircall tag intake with rep check, queue client + sync tick, transport, CLI, tick lock, sync route + n8n schedule, calling-hours gate, voice dispatch interface + fake + Aircall AI Voice Agent provider, persisted voice attempt ledger, AI-voice dispatch tick route + n8n schedule, ledger read + resolve routes, ai_voice_agent.* intake, leased e-mail holds persisted with a transactional outbox and wired through events / outcome routes with relay routes done): next — n8n hold-relay workflow (schedule: /holds/expire -> /holds/outbox/claim -> per item HTTP Request to the sequencer with its credential, Smartlead api_key query / lemlist basic auth, -> /outbox/{id}/result with sent on 2xx, retry on timeout / 5xx / 429, failed on other 4xx; counts-only alert on failed; watchdog ping) or a Python relay over 06's transport; end holds from the other outcome paths too (Aircall call.tagged disposition and ai_voice_agent.summary / end-reason outcomes inside store.once / apply_voice_webhook); a Smartlead PAUSED-leads read feeding HoldPlanner.reconcile over store.load_holds(); consent source on the lead (opt-in / legitimate-interest basis with evidence, missing consent -> held) checked by the dispatcher before AI-voice calls; an intake workflow pointing Aircall's webhook (call.* + ai_voice_agent.*) at /v1/calls/aircall/webhook; a summary / escalated event that arrives before the attempt has its call id kept for a later join; confirm extracted_data's live shape from one real delivery; a lead-zone hint from enrichment (04) or CRM (08) fed into /v1/calls/events timezone; Aircall intake hardening from R6 2026-12-22 (409 claimed -> 200 deferred + replay and 503 unconfigured -> 200 ignored done 2026-12-22, 0.0.19): still a shared per-company rate budget (configurable headroom below 120 / min, honour X-AircallApi-Reset), and a webhook-health check (GET /v1/webhooks active:false -> alert, re-enable with the stored events list).",
     "10 reporting (v0.1.0 shipped 2026-12-03) follow-ups: cross-channel funnel (person key = email or LinkedIn URL linked by exact identifiers, LinkedIn / call kinds from dated events, CRM meeting -> last touch in a lookback window + channels touched, HeyReach GetOverallStats reconciliation that never sums uniqueLeadsContacted per day — ROADMAP 10, R7 2026-12-04); vendor mappers into events / VendorAggregate (Smartlead leads-statistics pull + by-sent-time day-wise stats, Instantly analytics overview and webhook `variant` index -> variant name, HubSpot meetings with outcome options read per portal) once response shapes are confirmed; suggested SQL migrations for outbound_events / spend_lines used by weekly-report.json; a sequential (always-valid) A/B test or a fixed read date so daily re-reads cannot peek; maturity window learned from the observed reply-delay distribution.",
     "05 follow-ups (v0.1.0 shipped 2026-12-01): optional live Anthropic transport (stdlib urllib, opt-in, output_config.format, stop_reason checked before parse, timeout under the workflow's 60 s) scored on the eval set via clients_for= and wired into an app_from_env factory; one repair call on a parse error; grow the eval set with paraphrased injections the regex screen does not know and lines with harmless years; a batch endpoint only if per-row HTTP calls prove too slow.",
@@ -348,29 +350,15 @@
     "Smartlead webhook signing, event enum, delivery log and upload counters (R4 2026-12-20) come from a third-party spec (@corsair-dev/smartlead 0.1.0); not yet checked against one real signed delivery or a first-party Smartlead page.",
     "07: Smartlead signing implemented from the third-party @corsair-dev/smartlead spec plus the Standard Webhooks spec and its reference library's test vector; never checked against a real signed Smartlead delivery (api.smartlead.ai / helpcenter blocked). Whether event_id equals webhook-id and survives retrigger-failed-events is unknown. The n8n intake flow re-serialises the body, so signed deliveries must go straight to the service until a raw-body n8n path exists.",
     "Research R6 (2026-12-22): Aircall rate-limit scope (per company vs per key), webhook 50-retry / 12 h re-enable and /dial vs /calls come from open-source integrations quoting the vendor reference (w6w, Hookdeck, opendesk, Airbyte), not from developer.aircall.io (proxy-refused); FCC 24-17 / 47 CFR 64.1200 and PECR still unopened.",
-    "14 deferred AI-voice events (2026-12-22): replay runs only after a voice dispatch tick or on the replay route — if neither runs, a parked event waits (no age alert yet); the 409/503 -> 200 change rests on the R6 reading of Aircall's 50-failure disable from third-party copies of the reference, not developer.aircall.io; never run against a live Aircall delivery."
+    "14 deferred AI-voice events (2026-12-22): replay runs only after a voice dispatch tick or on the replay route — if neither runs, a parked event waits (no age alert yet); the 409/503 -> 200 change rests on the R6 reading of Aircall's 50-failure disable from third-party copies of the reference, not developer.aircall.io; never run against a live Aircall delivery.",
+    "Tests that build the app through app_from_env run on the wall clock: any signed request in them must be signed with the current time, never the fixed NOW (07 time bomb fixed 2026-12-24). The R8 2026-12-24 research was not committed (budget 1 went to the fix); findings only in that day's run_log entry."
   ],
   "last_run": {
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "commits": 1,
-    "notes": "Morning run, budget 1: research R7 CRM stage history over the API, state folded into the same commit."
+    "notes": "Morning run, budget 1: baseline red (07 signing test time bomb, CI red since 2026-12-21) -> the single commit is the fix, research track skipped per RUN_PROTOCOL 2b."
   },
   "run_log": [
-    {
-      "date": "2026-11-17",
-      "commits": 4,
-      "summary": "Morning run: R5 research (Unipile v2 invitation lifecycle and webhooks from the vendor SDK; quota facts only as search summaries); 07 reply routing 0.1.0 (v0.1) with the n8n intake-and-route workflow + 11-delivery offline demo (190 tests); 06 0.1.1 InviteLedger (rolling sent budget, limit cooldown, stale-invite sweep; 140 tests). current_project -> 09-n8n-reliability.",
-      "sources": [
-        "https://registry.npmjs.org/@unipile/sdk/-/sdk-2.66.0.tgz (opened 2026-11-17; vendor SDK types: relation-requests list / create / cancel, webhook event list and conversations log, account status / is_locked)",
-        "https://registry.npmjs.org/@unipile/sdk (opened 2026-11-17; publish date, maintainers)",
-        "https://registry.npmjs.org/@unipile/n8n-nodes-unipile/-/n8n-nodes-unipile-0.2.1.tgz (opened 2026-11-17; vendor n8n node, invitation operations, no cancel)",
-        "https://registry.npmjs.org/unipile-node-sdk/-/unipile-node-sdk-1.9.3.tgz (opened 2026-11-17; v1 invitation types)",
-        "https://registry.npmjs.org/-/v1/search?text=unipile&size=10 (opened 2026-11-17)",
-        "https://registry.npmjs.org/n8n-nodes-base/-/n8n-nodes-base-2.15.1.tgz (opened 2026-11-17; Webhook params, RespondToWebhook responseCode, ExecuteWorkflow waitForSubWorkflow, SplitOut fieldsToInclude)",
-        "web search 'LinkedIn weekly invitation limit 2026 withdraw pending invitations automation' and 'Unipile provider limits LinkedIn invitations per day cannot_resend_yet' (2026-11-17; result summaries only)",
-        "https://www.linkedin.com/help/linkedin/answer/a5394, https://www.unipile.com/linkedin-api-rate-limits/, https://developer.unipile.com/v2.0/docs/linkedin-manage-invitations — tried 2026-11-17, ENOTFOUND, not opened"
-      ]
-    },
     {
       "date": "2026-11-18",
       "commits": 1,
@@ -1054,6 +1042,21 @@
         "https://files.pythonhosted.org/packages/ea/50/cebbd476c313d1e4a62bbe51b660212f38fd9132c142ebca8b93e27ba010/hubspot_api_client-13.0.0-py3-none-any.whl",
         "https://registry.npmjs.org/pipedrive/-/pipedrive-43.0.2.tgz",
         "https://registry.npmjs.org/twenty-sdk/-/twenty-sdk-2.74.0.tgz"
+      ]
+    },
+    {
+      "date": "2026-12-24",
+      "commits": 1,
+      "summary": "Morning run, budget 1. Baseline red: 07's test_app_from_env_reads_signing_secrets_and_checks_them_at_start signed with fixed NOW 2026-12-20 17:00 against the app's wall clock (±300 s), so it failed from ~5 min after its commit and CI was red on every push since 2026-12-21. Fixed by signing that request with the current time (216 passed in 07; all 11 projects green). Research track skipped (only commit had to be the fix). R8 work done before the red baseline was found, not committed: @modelcontextprotocol/sdk 1.32.3 (2026-12-17) still LATEST_PROTOCOL_VERSION 2025-11-25, client/index.js identical to 1.32.2, server event store now scoped per session; n8n npm latest 2.50.19 bundles nodes-langchain 2.50.18, Docker 3.x stable 3.7.5 / beta 3.8.1 — all pin SDK 1.32.0, client capabilities {}; 3.x only: MCP Server Trigger checkExecutionAdmission per tool call (refused -> isError tool result, nothing enqueued; semantics not on npm) and MCP Client withoutNull for nullable params (2.50.18 maps anyOf [T, null] to a string field, drops enum); Claude API MCP connector still tool calls only. Vendor MCP hosts proxy 403. Nothing run live.",
+      "sources": [
+        "https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.3.tgz",
+        "https://registry.npmjs.org/@n8n/n8n-nodes-langchain/-/n8n-nodes-langchain-3.8.1.tgz",
+        "https://registry.npmjs.org/@n8n/n8n-nodes-langchain/-/n8n-nodes-langchain-3.7.5.tgz",
+        "https://registry.npmjs.org/@n8n/n8n-nodes-langchain/-/n8n-nodes-langchain-2.50.18.tgz",
+        "https://registry.npmjs.org/n8n/2.50.19",
+        "https://registry.npmjs.org/n8n-core/latest",
+        "https://registry.npmjs.org/n8n-workflow/latest",
+        "https://platform.claude.com/docs/en/agents-and-tools/mcp-connector"
       ]
     }
   ],

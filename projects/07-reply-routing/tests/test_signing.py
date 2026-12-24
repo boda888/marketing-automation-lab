@@ -270,10 +270,13 @@ def test_app_from_env_reads_signing_secrets_and_checks_them_at_start():
         "REPLYROUTING_SMARTLEAD_SIGNING_SECRETS": f"{SECRET} {OLD_SECRET}",
         "REPLYROUTING_SIGNED_ONLY": "smartlead",
     }
-    app = app_from_env(env)
+    app = app_from_env(env)  # real clock: sign with the current time, not the fixed NOW
     raw = json.dumps(event()).encode()
+    fresh = int(datetime.now(UTC).timestamp())
     with TestClient(app) as c:
-        old = c.post("/v1/intake/smartlead", content=raw, headers=headers(raw, OLD_SECRET))
+        old = c.post(
+            "/v1/intake/smartlead", content=raw, headers=headers(raw, OLD_SECRET, ts=fresh)
+        )
         assert old.status_code == 200
         unsigned = c.post("/v1/intake/smartlead", content=raw)
         assert unsigned.status_code == 401
