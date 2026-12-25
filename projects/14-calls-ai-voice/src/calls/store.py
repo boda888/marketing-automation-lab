@@ -451,6 +451,30 @@ class CallStore:
             )
             return True, result
 
+    def once_with_holds(
+        self, key: str, apply: Callable[[TaskEngine, PhoneMap, HoldBook], dict[str, Any]]
+    ) -> tuple[bool, dict[str, Any]]:
+        """`once`, with the e-mail holds handed to `apply` in the same transaction: the
+        task change, the hold change, its queued vendor request and the processed key are
+        written together, or nothing is (a redelivery never ends a hold twice)."""
+        with self._write() as db:
+            row = db.execute("SELECT result FROM processed_keys WHERE key = ?", (key,)).fetchone()
+            if row:
+                return False, json.loads(row[0])
+            engine, snapshot = self._load_engine(db)
+            seen_before = set(engine._seen)
+            stopped_before = dict(engine._stopped)
+            book = self._load_book(db)
+            before = dict(book.holds)
+            result = apply(engine, self._load_map(db), book)
+            self._save_engine(db, engine, snapshot, seen_before, stopped_before)
+            self._save_book(db, book, before)
+            db.execute(
+                "INSERT INTO processed_keys (key, result) VALUES (?, ?)",
+                (key, json.dumps(result, sort_keys=True)),
+            )
+            return True, result
+
     def load_engine(self) -> TaskEngine:
         """Read-only snapshot (e.g. for `plan_queue_sync`); changes to it are not saved."""
         with self._write() as db:

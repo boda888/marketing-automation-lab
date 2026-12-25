@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.20** (2026-12-24) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.21** (2026-12-25) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -377,6 +377,11 @@ for item in store.claim_hold_actions(now):         # relay: oldest pending reque
   `appended` task holds that campaign (`hold` in the decision says `pause` or why not);
 - the outcome route ends every hold the task placed (a meeting after the lease ran out
   still stops the lead in that campaign) and lists them in `holds`;
+- an Aircall tag that closes the task (`applied`) ends its holds the same way, in the same
+  transaction as the task change and the webhook's dedupe key, so a redelivered
+  `call.tagged` never queues a second resume / stop; `callback`, `needs_review`,
+  `unmatched` and `late` leave the hold alone, and the result lists `holds` only when holds
+  are on (0.0.21);
 - a stop fact (`cancelled` decision) ends the task's holds with no vendor request;
 - the relay calls `POST /v1/calls/holds/expire`, then `POST /v1/calls/holds/outbox/claim`,
   sends each `request` with the sequencer's credentials and posts the answer to

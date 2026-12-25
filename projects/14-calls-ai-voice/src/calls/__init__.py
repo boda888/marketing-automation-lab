@@ -17,7 +17,7 @@ from calls.tasks import (
 )
 from calls.voice import FakeVoiceProvider, VoiceDispatcher, VoiceProvider
 
-__version__ = "0.0.20"
+__version__ = "0.0.21"
 
 __all__ = [
     "AircallQueueClient",

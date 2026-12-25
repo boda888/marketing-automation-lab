@@ -43,7 +43,8 @@
 
 E-mail holds are off unless the app gets a ``HoldPlanner`` (``CALLS_HOLD_CAMPAIGNS``). Then an
 events item may carry ``sequence`` {vendor, campaign_id, lead_id}: a created / appended task
-holds that campaign's next e-mail, and an outcome or a stop fact ends the hold — each in the
+holds that campaign's next e-mail, and an outcome (the outcome route or an Aircall tag that
+closes the task) or a stop fact ends the hold — each in the
 same transaction as the task change, with the vendor request queued in the outbox for a
 relay (n8n) to send through the sequencer's API. Hold routes answer 503 when holds are off.
 
@@ -85,7 +86,7 @@ from .aircall import AircallQueueClient, Transport
 from .aircall_voice import AircallVoiceProvider
 from .cli import ConfigError, SyncConfig, config_from_env, run_tick
 from .dispositions import PayloadError, TagMap, apply_disposition, parse_aircall, verify_token
-from .hold import HoldAction, HoldPlanner, OutboxItem, SequenceRef, relay_result
+from .hold import HoldAction, HoldBook, HoldPlanner, OutboxItem, SequenceRef, relay_result
 from .hours import CallingHours
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
 from .store import HOLD_RESULTS, CallStore, task_to_doc
@@ -391,6 +392,24 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
+    def _end_holds(
+        planner: HoldPlanner, book: HoldBook, task_id: str, outcome: str, at: datetime
+    ) -> list[dict[str, Any]]:
+        """End every hold this task ever placed (a meeting after the lease ran out must
+        still stop the lead in that campaign); the caller's transaction writes them."""
+        out: list[dict[str, Any]] = []
+        for hold in sorted(
+            (h for h in book.holds.values() if h.task_id == task_id),
+            key=lambda h: (h.ref.vendor, h.ref.campaign_id, h.ref.lead_id),
+        ):
+            ended, action = planner.on_outcome(hold, hold.ref, outcome, at)
+            book.apply(ended, action, task_id, at)
+            out.append(
+                {"vendor": hold.ref.vendor, "campaign_id": hold.ref.campaign_id,
+                 "action": action.kind, "reason": action.reason}
+            )  # fmt: skip
+        return out
+
     @app.post("/v1/calls/tasks/{task_id}/outcome", dependencies=auth)
     def outcome(task_id: str, body: OutcomeIn) -> dict:
         _aware(body.at, "at")
@@ -400,20 +419,7 @@ def create_app(
                 hint = engine.complete(task_id, body.outcome, body.at)
                 task = engine.tasks[task_id]
                 if hold_planner is not None:
-                    # every hold this task ever placed: a meeting after the lease ran out
-                    # must still stop the lead in that campaign
-                    for hold in sorted(
-                        (h for h in book.holds.values() if h.task_id == task_id),
-                        key=lambda h: (h.ref.vendor, h.ref.campaign_id, h.ref.lead_id),
-                    ):
-                        ended, action = hold_planner.on_outcome(
-                            hold, hold.ref, body.outcome, body.at
-                        )
-                        book.apply(ended, action, task_id, body.at)
-                        holds.append(
-                            {"vendor": hold.ref.vendor, "campaign_id": hold.ref.campaign_id,
-                             "action": action.kind, "reason": action.reason}
-                        )  # fmt: skip
+                    holds = _end_holds(hold_planner, book, task_id, body.outcome, body.at)
         except KeyError:
             raise HTTPException(404, f"unknown task {task_id}") from None
         except TransitionError as exc:
@@ -575,12 +581,25 @@ def create_app(
             return {"action": "rejected", "reason": str(exc)}
         if call is None:
             return {"action": "ignored", "event": payload.get("event")}
-        first, result = store.once(
-            call.key,
-            lambda engine, phone_map: apply_disposition(
-                call, tag_map, engine, phone_map, rep_users
-            ),
-        )
+        if hold_planner is None:
+            first, result = store.once(
+                call.key,
+                lambda engine, phone_map: apply_disposition(
+                    call, tag_map, engine, phone_map, rep_users
+                ),
+            )
+            return result if first else {**result, "duplicate": True}
+        planner = hold_planner
+
+        def apply(engine: Any, phone_map: Any, book: HoldBook) -> dict[str, Any]:
+            result = apply_disposition(call, tag_map, engine, phone_map, rep_users)
+            if result["action"] == "applied":  # a callback keeps the task (and hold) open
+                result["holds"] = _end_holds(
+                    planner, book, result["task_id"], result["outcome"], call.at
+                )
+            return result
+
+        first, result = store.once_with_holds(call.key, apply)
         return result if first else {**result, "duplicate": True}
 
     def _voice_webhook(payload: dict[str, Any]) -> dict:

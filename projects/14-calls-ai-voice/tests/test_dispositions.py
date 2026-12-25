@@ -5,6 +5,7 @@ import pytest
 from calls import CallStore
 from calls.api import app_from_env, create_app
 from calls.dispositions import PayloadError, TagMap, parse_aircall, verify_token
+from calls.hold import HoldPlanner
 from fastapi.testclient import TestClient
 
 T0 = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
@@ -38,7 +39,7 @@ def client(store):
     return TestClient(app)
 
 
-def queued_task(client, lead="lead-1", phone="+44 20 7946 0001"):
+def queued_task(client, lead="lead-1", phone="+44 20 7946 0001", sequence=None):
     """Open a task and put its number in the map, as the plan/commit cycle would."""
     event = {
         "source": "instantly",
@@ -49,6 +50,8 @@ def queued_task(client, lead="lead-1", phone="+44 20 7946 0001"):
         "at": T0.isoformat(),
     }
     item = {"event": event, "lead": {"lead_id": lead, "phone": phone, "owner_rep": "rep-a"}}
+    if sequence is not None:
+        item["sequence"] = sequence
     r = client.post("/v1/calls/events", json={"items": [item]}, headers=AUTH).json()
     task_id = r["decisions"][0]["task"]["task_id"]
     plan_req = {"as_of": T0.isoformat(), "queues": {"rep-a": []}}
@@ -340,3 +343,84 @@ def test_app_from_env_checks_the_rep_with_the_queue_sync_user_map(monkeypatch, t
     queued_task(app)
     r = post(app, hook(["No answer"], user={"id": 102}))
     assert r["action"] == "needs_review" and r["reason"] == "call made by another user"
+
+
+# --- e-mail holds ended by a tagged call (same transaction as the task change) ---
+
+SEQ = {"vendor": "smartlead", "campaign_id": "101", "lead_id": "5001"}
+
+
+@pytest.fixture
+def held(store):
+    planner = HoldPlanner(lease=timedelta(days=2), resume_delay_days=1)
+    app = create_app(
+        store, api_token=TOKEN, aircall_token=HOOK, tag_map=tag_map(), hold_planner=planner
+    )
+    return TestClient(app)
+
+
+def held_task(client, store):
+    task_id = queued_task(client, sequence=SEQ)
+    assert [i.kind for i in store.hold_outbox()] == ["pause"]
+    return task_id
+
+
+def test_meeting_tag_stops_the_lead_in_the_held_campaign(held, store):
+    task_id = held_task(held, store)
+    r = post(held, hook(["Meeting booked"]))
+    assert r["action"] == "applied" and r["task_id"] == task_id
+    assert r["holds"] == [
+        {"vendor": "smartlead", "campaign_id": "101", "action": "stop",
+         "reason": "outcome_meeting"}
+    ]  # fmt: skip
+    pause, stop = store.hold_outbox()
+    assert stop.kind == "stop" and stop.task_id == task_id
+    hold = store.load_holds().holds[pause.ref]
+    assert (hold.state, hold.end_reason) == ("stopped", "outcome_meeting")
+
+
+def test_no_answer_tag_resumes_once_even_when_redelivered(held, store):
+    held_task(held, store)
+    first = post(held, hook(["No answer"]))
+    assert first["holds"][0]["action"] == "resume"
+    again = post(held, hook(["No answer"]))
+    assert again == {**first, "duplicate": True}
+    kinds = [i.kind for i in store.hold_outbox()]
+    assert kinds == ["pause", "resume"]
+    assert store.hold_outbox()[1].request["body"] == {"resume_lead_with_delay_days": 1}
+
+
+def test_callback_review_and_unmatched_calls_leave_the_hold_alone(held, store):
+    held_task(held, store)
+    assert "holds" not in post(held, hook(["Call back"]))
+    assert post(held, hook(["No answer", "Meeting booked"], call_id=502))["action"] == (
+        "needs_review"
+    )
+    assert (
+        post(held, hook(["Meeting booked"], call_id=503, raw="+44 20 7946 0999"))["action"]
+        == "unmatched"
+    )
+    assert [i.kind for i in store.hold_outbox()] == ["pause"]
+    [hold] = store.load_holds().holds.values()
+    assert hold.state == "held"
+
+
+def test_failed_hold_change_rolls_back_the_task_and_the_key(held, store):
+    task_id = held_task(held, store)
+    planner = HoldPlanner(lease=timedelta(days=2))
+    at = T0 + timedelta(hours=1)
+
+    def boom(engine, phone_map, book):
+        engine.complete(task_id, "meeting", at)
+        [hold] = book.holds.values()
+        book.apply(*planner.on_outcome(hold, hold.ref, "meeting", at), task_id, at)
+        raise RuntimeError("crash mid-apply")
+
+    with pytest.raises(RuntimeError):
+        store.once_with_holds("k1", boom)
+    assert task(held, task_id)["state"] != "done"
+    [hold] = store.load_holds().holds.values()
+    assert hold.state == "held" and [i.kind for i in store.hold_outbox()] == ["pause"]
+    first, result = store.once_with_holds("k1", lambda e, m, b: {"action": "ok"})
+    assert first is True and result == {"action": "ok"}
+    assert store.once_with_holds("k1", lambda e, m, b: {}) == (False, {"action": "ok"})
