@@ -278,6 +278,27 @@ class HoldPlanner:
         return HoldReconcile(tuple(resume), tuple(foreign), tuple(missing))
 
 
+def end_task_holds(
+    planner: HoldPlanner, book: HoldBook, task_id: str, outcome: str, at: datetime
+) -> list[dict]:
+    """End every hold this task ever placed with its outcome, in `book` (the caller's
+    transaction writes it). Released holds are included: a meeting heard after the lease
+    ran out (or after a weaker outcome resumed the lead) must still stop the lead in that
+    campaign. Returns one JSON-safe row per hold, sorted by vendor / campaign / lead."""
+    out: list[dict] = []
+    for hold in sorted(
+        (h for h in book.holds.values() if h.task_id == task_id),
+        key=lambda h: (h.ref.vendor, h.ref.campaign_id, h.ref.lead_id),
+    ):
+        ended, action = planner.on_outcome(hold, hold.ref, outcome, at)
+        book.apply(ended, action, task_id, at)
+        out.append(
+            {"vendor": hold.ref.vendor, "campaign_id": hold.ref.campaign_id,
+             "action": action.kind, "reason": action.reason}
+        )  # fmt: skip
+    return out
+
+
 def _end(hold: Hold | None, state: str, now: datetime, reason: str) -> Hold | None:
     if hold is None or hold.state != "held":
         return hold

@@ -57,9 +57,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from calls.hold import Hold, HoldBook, HoldPlanner, OutboxItem, SequenceRef
+from calls.hold import Hold, HoldBook, HoldPlanner, OutboxItem, SequenceRef, end_task_holds
 from calls.queue import MapRow, PhoneMap
-from calls.tasks import CallTask, EngagementEvent, TaskEngine, TriggerRules
+from calls.tasks import OUTCOMES, CallTask, EngagementEvent, TaskEngine, TriggerRules
 from calls.voice import (
     ResolveConflict,
     VoiceAttempt,
@@ -902,6 +902,8 @@ class CallStore:
         end_map: EndReasonMap | None,
         at: datetime,
         summary_map: SummaryMap | None = None,
+        *,
+        hold_planner: HoldPlanner | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         """One `ai_voice_agent.*` webhook in one transaction: dedupe on the event key, match
         the attempt (`calls.voice_intake.match_attempt`), move it and its task, store the
@@ -910,7 +912,13 @@ class CallStore:
         in `deferred_voice_events` (not the key, nor any state), so the dispatch's answer is
         not overwritten and `replay_deferred_voice` — or Aircall's own redelivery — applies
         it once the dispatch has committed. Answering Aircall 200 here instead of 409 keeps
-        the failure off the count that disables the webhook (R6 2026-12-22)."""
+        the failure off the count that disables the webhook (R6 2026-12-22).
+
+        With a `hold_planner`, an event that closes the task (`applied`) or stops its lead
+        (`stopped`, a summary heard after a weaker close) ends the task's e-mail holds with
+        that outcome in the same transaction (`calls.hold.end_task_holds`): a redelivered
+        or replayed event never queues a second resume / stop. `callback`, `needs_review`,
+        `late` and the rest leave the holds alone."""
         with self._write() as db:
             row = db.execute(
                 "SELECT result FROM processed_keys WHERE key = ?", (event.key,)
@@ -948,6 +956,15 @@ class CallStore:
                 seen_before = set(engine._seen)
                 stopped_before = dict(engine._stopped)
                 result = apply_voice_event(event, attempt, engine, voice_rep, end_map, summary_map)
+                if hold_planner is not None:
+                    book = self._load_book(db)
+                    before = dict(book.holds)
+                    outcome = result.get("outcome")
+                    if result["action"] in ("applied", "stopped") and outcome in OUTCOMES:
+                        result["holds"] = end_task_holds(
+                            hold_planner, book, attempt.task_id, outcome, event.at
+                        )
+                    self._save_book(db, book, before)
                 self._save_engine(db, engine, snapshot, seen_before, stopped_before)
                 if attempt_to_doc(attempt) != doc:
                     self._upsert_attempt(db, attempt, claim)
@@ -975,6 +992,8 @@ class CallStore:
         end_map: EndReasonMap | None,
         at: datetime,
         summary_map: SummaryMap | None = None,
+        *,
+        hold_planner: HoldPlanner | None = None,
     ) -> dict[str, Any]:
         """Apply every parked event whose send claim has ended; one transaction per event,
         so a crash midway loses nothing. An event Aircall redelivered and the route already
@@ -983,7 +1002,7 @@ class CallStore:
         results: list[dict[str, Any]] = []
         for event, _, _ in self.deferred_voice_events():
             first, result = self.apply_voice_webhook(
-                event, provider, voice_rep, end_map, at, summary_map
+                event, provider, voice_rep, end_map, at, summary_map, hold_planner=hold_planner
             )
             if not first:
                 with self._write() as db:
