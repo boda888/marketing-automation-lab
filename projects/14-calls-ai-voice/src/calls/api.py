@@ -613,9 +613,17 @@ def create_app(
             summary_map,
             hold_planner=hold_planner,
         )
-        return result if first else {**result, "duplicate": True}
+        if not first:
+            return {**result, "duplicate": True}
+        matched = result.get("idempotency_key") and result["action"] != "deferred"
+        if event.event in ("started", "ended") and matched:
+            # this call now has an attempt: apply its summary / escalated parked before
+            replayed = _replay_deferred(event.call_id)
+            if replayed["results"]:
+                result = {**result, "replayed": replayed}
+        return result
 
-    def _replay_deferred() -> dict:
+    def _replay_deferred(call_id: str | None = None) -> dict:
         assert voice is not None and voice_rep
         return store.replay_deferred_voice(
             voice.provider.name,
@@ -624,12 +632,14 @@ def create_app(
             datetime.now(UTC),
             summary_map,
             hold_planner=hold_planner,
+            call_id=call_id,
         )
 
     @app.post("/v1/calls/aircall/deferred/replay", dependencies=auth)
     def replay_deferred() -> dict:
-        """Apply AI-voice events parked during a claimed send (the voice dispatch route
-        also does this after each tick). `counts.deferred` = still claimed, kept."""
+        """Apply AI-voice events parked during a claimed send or while waiting for their
+        call id (the voice dispatch route also does this after each tick).
+        `counts.deferred` = still claimed / still waiting, kept."""
         if voice is None or not voice_rep:
             raise HTTPException(503, "voice dispatch is not configured (CALLS_VOICE_AGENT_ID)")
         return _replay_deferred()

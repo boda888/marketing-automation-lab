@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.22** (2026-12-26) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.23** (2026-12-26) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -258,7 +258,12 @@ to `ai_voice_agent.started` + `.ended` + `.escalated` + `.summary`; they reach
   whose lifetime covers the call's `started_at` (±5 min). None -> `unmatched`; two or more
   -> `needs_review`, never a guess. Another agent's call (e.g. an inbound agent) ->
   `ignored`. `escalated` / `summary` carry no number in the model, so they join by
-  `call_id` only (one arriving before `started` / `ended` -> `unmatched`).
+  `call_id` only. One arriving before `started` / `ended` gave the attempt its call id is
+  parked (`deferred`, 200 to Aircall) while an open attempt still waits for a call id, and
+  applied as soon as `started` / `ended` match (the route's result lists it under
+  `replayed`) or by any later replay; after an hour (`AWAIT_CALL_ID`) it is `unmatched`
+  (0.0.23). Every event carries `ai_voice_agent_session_id` too (aircall-api 2.1.0
+  model), but the outbound request's answer gives neither id, so it cannot join earlier.
 - `started` -> attempt `in_progress` with `call_id`; it also adopts an `outcome_unknown`
   attempt (the webhook proves the call exists). `ended` -> attempt `completed` with
   `end_reason`, and the task outcome from `CALLS_VOICE_END_REASON_MAP` (JSON

@@ -193,11 +193,11 @@ def test_summary_after_a_stop_close_is_late_and_queues_nothing(store):
     assert kinds(store) == ["pause", "stop"]
 
 
-def test_unmatched_or_unmapped_summary_leaves_the_hold_alone(store):
+def test_parked_or_unmapped_summary_leaves_the_hold_alone(store):
     provider, _ = held_voice_task(store)
     client = client_for(store, provider)
-    # a summary only joins by call id: before `started` gave the attempt one it is unmatched
-    assert post(client, summary({"book_meeting": "yes"}, call_id=9002))["action"] == "unmatched"
+    # a summary only joins by call id: before `started` gave the attempt one it waits
+    assert post(client, summary({"book_meeting": "yes"}, call_id=9002))["action"] == "deferred"
     post(client, ai("ai_voice_agent.started"))
     assert post(client, summary({"book_meeting": "maybe"}))["action"] == "recorded"
     assert kinds(store) == ["pause"] and hold_state(store) == ("held", None)

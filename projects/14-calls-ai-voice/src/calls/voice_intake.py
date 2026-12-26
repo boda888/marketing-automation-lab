@@ -46,9 +46,12 @@ Only the answer *keys* are echoed in the stored result: values may be a name or 
 
 `ai_voice_agent.escalated` keeps `escalation_reason` on the attempt as evidence and touches
 nothing else: the person who took the call tags it, and `call.tagged` decides the outcome.
-Neither event carries `external_caller_number` in the model, so both join by `call_id`
-only — one that arrives before `started` / `ended` gave the attempt its call id is
-`unmatched` (a known gap: no number to fall back on).
+Neither event carries `external_caller_number` in the model (every event carries `call_id`
+and `ai_voice_agent_session_id`, but the attempt knows neither before `started` /
+`ended`), so both join by `call_id` only. One that arrives before `started` / `ended` gave
+the attempt its call id is parked (`deferred`) while an open attempt of the provider still
+waits for its call id, for at most `AWAIT_CALL_ID`; the route replays it as soon as
+`started` / `ended` match, and every replay retries it. After the window it is `unmatched`.
 
 Final attempt states never move back, so an out-of-order `started` after `ended` changes
 nothing but is still matched by call id (`stale`). A webhook for an attempt whose send is
@@ -79,6 +82,9 @@ MAX_REASON = 200
 END_REASONS = ("answered", "escalated", "disconnected", "caller_hung_up")
 MATCHABLE_STATES = ("queued", "in_progress", "outcome_unknown")
 SKEW = timedelta(minutes=5)
+# Events that join by call id only, and how long one waits for `started` / `ended`.
+CALL_ID_ONLY_EVENTS = ("escalated", "summary")
+AWAIT_CALL_ID = timedelta(hours=1)
 
 
 class EndReasonMap(TagMap):
@@ -356,6 +362,8 @@ def _apply_summary(
 
 
 __all__ = [
+    "AWAIT_CALL_ID",
+    "CALL_ID_ONLY_EVENTS",
     "SUMMARY_OUTCOMES",
     "SummaryMap",
     "END_REASONS",

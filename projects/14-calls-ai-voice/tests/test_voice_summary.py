@@ -234,3 +234,75 @@ def test_summary_map_needs_voice_and_reads_from_env(store, monkeypatch, tmp_path
     monkeypatch.setenv("CALLS_VOICE_SUMMARY_MAP", json.dumps(SUMMARY))
     with pytest.raises(RuntimeError, match="AI voice is not"):
         app_from_env()
+
+
+# -- summary / escalated before the attempt has its call id --------------------------------
+def placed(store) -> tuple[TestClient, FakeVoiceProvider, str]:
+    provider = FakeVoiceProvider()
+    with store.engine() as eng:
+        ev = EngagementEvent("instantly", "r-l1", "l1", "reply", T0, reply_class="interested")
+        task_id = eng.ingest(ev, Lead("l1", P1, VOICE)).task.task_id
+    dispatch_due(store, VoiceDispatcher(provider, AGENT), VOICE, T0)
+    return client_for(store, provider), provider, task_id
+
+
+def test_summary_before_started_is_parked_then_applied_when_started_arrives(store):
+    client, _, task_id = placed(store)
+    early = post(client, summary({"book_meeting": "yes"})).json()
+    assert early["action"] == "deferred" and early["reason"].startswith("no attempt has")
+    assert task(store, task_id).state == "call"
+    again = post(client, summary({"book_meeting": "yes"})).json()  # Aircall redelivers
+    assert again["action"] == "deferred"
+    assert [n for _, _, n in store.deferred_voice_events()] == [2]
+    started = post(client, ai("ai_voice_agent.started")).json()
+    assert started["action"] == "recorded"
+    assert started["replayed"]["counts"] == {"applied": 1}
+    [applied] = started["replayed"]["results"]
+    assert applied["event"] == "summary" and applied["outcome"] == "meeting"
+    assert task(store, task_id).outcome == "meeting"
+    assert store.deferred_voice_events() == []
+    assert post(client, summary({"book_meeting": "yes"})).json()["duplicate"] is True
+
+
+def test_escalated_before_ended_keeps_its_reason_on_the_attempt(store):
+    client, _, _ = placed(store)
+    early = post(client, ai("ai_voice_agent.escalated", escalation_reason="wants a human"))
+    assert early.json()["action"] == "deferred"
+    r = post(client, ai("ai_voice_agent.ended", call_end_reason="escalated")).json()
+    assert r["replayed"]["results"][0]["action"] == "escalated"
+    assert store.voice_attempts()[0].escalation_reason == "wants a human"
+
+
+def test_parked_event_waits_at_most_the_window_then_is_unmatched(store):
+    _, provider, _ = placed(store)
+    event = parse_ai_voice(summary({"book_meeting": "yes"}, call_id=CALL + 7))
+    first, r = store.apply_voice_webhook(event, provider.name, VOICE, None, T0)
+    assert first and r["action"] == "deferred"
+    soon = store.replay_deferred_voice(provider.name, VOICE, None, T0 + timedelta(minutes=30))
+    assert soon["counts"] == {"deferred": 1}
+    late = store.replay_deferred_voice(provider.name, VOICE, None, T0 + timedelta(hours=2))
+    assert late["counts"] == {"unmatched": 1} and store.deferred_voice_events() == []
+    assert store.apply_voice_webhook(event, provider.name, VOICE, None, T0)[0] is False
+
+
+def test_replay_for_one_call_leaves_other_parked_calls(store):
+    _, provider, _ = placed(store)
+    a = parse_ai_voice(summary({"book_meeting": "yes"}, call_id=CALL + 1))
+    b = parse_ai_voice(summary({"book_meeting": "yes"}, call_id=CALL + 2))
+    for ev in (a, b):
+        store.apply_voice_webhook(ev, provider.name, VOICE, None, T0)
+    one = store.replay_deferred_voice(provider.name, VOICE, None, T0, call_id=str(CALL + 2))
+    assert [r["call_id"] for r in one["results"]] == [str(CALL + 2)]
+    assert [n for _, _, n in store.deferred_voice_events()] == [1, 2]
+
+
+def test_no_attempt_waiting_for_a_call_id_means_unmatched_at_once(store):
+    _, provider, _ = placed(store)
+    with store._write() as db:  # the only attempt is final: nothing can adopt the call
+        db.execute("UPDATE voice_attempts SET doc = json_set(doc, '$.state', 'failed')")
+    assert store.voice_attempts()[0].state == "failed"
+    event = parse_ai_voice(summary({"book_meeting": "yes"}))
+    assert store.apply_voice_webhook(event, provider.name, VOICE, None, T0)[1]["action"] == (
+        "unmatched"
+    )
+    assert store.deferred_voice_events() == []

@@ -70,6 +70,9 @@ from calls.voice import (
     resolve_unknown,
 )
 from calls.voice_intake import (
+    AWAIT_CALL_ID,
+    CALL_ID_ONLY_EVENTS,
+    MATCHABLE_STATES,
     EndReasonMap,
     SummaryMap,
     VoiceCallEvent,
@@ -931,6 +934,18 @@ class CallStore:
                 for attempt in (attempt_from_doc(doc),)
             }
             attempt, why = match_attempt(event, (r[0] for r in rows.values()), provider)
+            if attempt is None and self._await_call_id(db, event, rows, provider, at):
+                db.execute(
+                    "INSERT INTO deferred_voice_events (key, doc, deferred_at) "
+                    "VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET tries = tries + 1",
+                    (event.key, event_to_doc(event), at.isoformat()),
+                )
+                return True, {
+                    "call_id": event.call_id,
+                    "event": event.event,
+                    "action": "deferred",
+                    "reason": "no attempt has this call id yet (started / ended not seen)",
+                }
             if attempt is None:
                 result: dict[str, Any] = {"call_id": event.call_id, "event": event.event}
                 result["action"] = "needs_review" if why == "ambiguous" else "unmatched"
@@ -975,6 +990,32 @@ class CallStore:
             db.execute("DELETE FROM deferred_voice_events WHERE key = ?", (event.key,))
             return True, result
 
+    @staticmethod
+    def _await_call_id(
+        db: sqlite3.Connection,
+        event: VoiceCallEvent,
+        rows: dict[str, tuple[VoiceAttempt, str, float | None]],
+        provider: str,
+        at: datetime,
+    ) -> bool:
+        """Park a `summary` / `escalated` event that no attempt holds the call id of yet?
+        These events carry no caller number, so they can only join by call id, which
+        `started` / `ended` give the attempt; Aircall does not promise the order. Parked
+        only while an open attempt of this provider still waits for its call id, and for at
+        most `AWAIT_CALL_ID` after it was first parked; after that it is `unmatched`."""
+        if event.event not in CALL_ID_ONLY_EVENTS:
+            return False
+        waiting = any(
+            a.provider == provider and a.call_id is None and a.state in MATCHABLE_STATES
+            for a, _, _ in rows.values()
+        )
+        if not waiting:
+            return False
+        row = db.execute(
+            "SELECT deferred_at FROM deferred_voice_events WHERE key = ?", (event.key,)
+        ).fetchone()
+        return row is None or at - datetime.fromisoformat(row[0]) < AWAIT_CALL_ID
+
     def deferred_voice_events(self) -> list[tuple[VoiceCallEvent, datetime, int]]:
         """Events parked by `apply_voice_webhook` during a claimed send, oldest first, with
         when they were first deferred and how often they were seen claimed."""
@@ -994,13 +1035,18 @@ class CallStore:
         summary_map: SummaryMap | None = None,
         *,
         hold_planner: HoldPlanner | None = None,
+        call_id: str | None = None,
     ) -> dict[str, Any]:
         """Apply every parked event whose send claim has ended; one transaction per event,
         so a crash midway loses nothing. An event Aircall redelivered and the route already
-        processed meanwhile is dropped as `duplicate`. Returns counts per result action
-        (`deferred` = still claimed, retried on the next replay) and the results."""
+        processed meanwhile is dropped as `duplicate`. `call_id` limits the replay to one
+        call's events (the webhook route runs it once `started` / `ended` gave an attempt
+        that call id). Returns counts per result action (`deferred` = still claimed or
+        still waiting for its call id, retried on the next replay) and the results."""
         results: list[dict[str, Any]] = []
         for event, _, _ in self.deferred_voice_events():
+            if call_id is not None and event.call_id != call_id:
+                continue
             first, result = self.apply_voice_webhook(
                 event, provider, voice_rep, end_map, at, summary_map, hold_planner=hold_planner
             )
