@@ -249,10 +249,11 @@
     "2026-12-23 research R7: record stage moves are readable over the API — HubSpot propertiesWithHistory (get / list / batch-read body, not search; value, timestamp, sourceType, sourceId), Pipedrive per-deal /changelog (field_key, old / new, time, change_source) with only stage_change_time in lists, Twenty timelineActivity; note + STACK + INSIGHTS + ROADMAP 08 stage-history reader.",
     "2026-12-24 fix 07: test_app_from_env_reads_signing_secrets_and_checks_them_at_start signed with the fixed test NOW (2026-12-20 17:00) while app_from_env verifies against the wall clock (±300 s) — red on main since 2026-12-20 ~17:05 (CI failure on every push since); the request is now signed with the current time.",
     "2026-12-24: 14 calls 0.0.20 — n8n hold-relay-tick.json (expire -> claim -> Split Out -> Switch by vendor -> Smartlead Query Auth / lemlist Basic Auth / Instantly Bearer Auth HTTP nodes -> vendor status code posted back -> counts, alert on failed / unreported, watchdog ping); result route accepts status_code classified by calls.hold.relay_result (2xx sent; null / 408 / 425 / 429 / 5xx retry; other 4xx failed); tests mirror the expressions and drive the real routes; tick fits inside the 2-min claim lease. Offline only.",
-    "2026-12-25: R8 note — n8n 2.50.19 / 3.7.5 / 3.8.1 still pin @modelcontextprotocol/sdk 1.32.0 (client capabilities {}), SDK 1.32.3 on 2025-11-25; 3.x admission refusals as isError results, 3.x keeps a relayed tool's isError (2.x does not), 3.x nullable params keep enum; Claude connector still tool calls only, new mcp-client-2026-11-21 (tool images), server-name validation on Opus / Sonnet 5.6; ROADMAP 13 schema / refusal rules edited. 14 calls 0.0.21 — Aircall tag that closes the task ends its e-mail holds inside CallStore.once_with_holds (task, holds, outbox, dedupe key in one transaction); hold-ending loop shared with the outcome route."
+    "2026-12-25: R8 note — n8n 2.50.19 / 3.7.5 / 3.8.1 still pin @modelcontextprotocol/sdk 1.32.0 (client capabilities {}), SDK 1.32.3 on 2025-11-25; 3.x admission refusals as isError results, 3.x keeps a relayed tool's isError (2.x does not), 3.x nullable params keep enum; Claude connector still tool calls only, new mcp-client-2026-11-21 (tool images), server-name validation on Opus / Sonnet 5.6; ROADMAP 13 schema / refusal rules edited. 14 calls 0.0.21 — Aircall tag that closes the task ends its e-mail holds inside CallStore.once_with_holds (task, holds, outbox, dedupe key in one transaction); hold-ending loop shared with the outcome route.",
+    "R9 2026-12-26: queue-mode Wait < 65 s answered from n8n-core source (2.49.9-3.8.1): after-interval / specific-time waits sleep in the worker and hold a concurrency slot, webhook / form waits always park, parked waits resume via the leader's 60 s poll; 09 README rate_max_wait_ms paragraph corrected, 2026-11-12 note corrected."
   ],
   "next_steps": [
-    "Research R9 next morning run (oldest after R8 2026-12-25): pick open R9 questions (vendor rate-limit pages re-check, n8n v3 Docker re-run of the 2026-12-16 checks, queue-mode Wait < 65 s) — only if the hosts are reachable; otherwise the next oldest track.",
+    "Research R2 next morning run (oldest track after R9 2026-12-26, last 2026-12-18): open R2 questions only if the vendor / data hosts are reachable; otherwise the next oldest track. R9 still open: live Docker queue-mode run (worker restart during an in-process Wait, concurrency-10 saturation by 60 s pacing loops), Instantly skip_if_in_* server default (OpenAPI host unreachable), vendor rate-limit pages.",
     "14 calls & AI voice (current, 0.0.21 on 2026-12-25: API, Aircall tag intake with rep check, queue client + sync tick, transport, CLI, tick lock, sync route + n8n schedule, calling-hours gate, voice dispatch interface + fake + Aircall AI Voice Agent provider, persisted voice attempt ledger, AI-voice dispatch tick route + n8n schedule, ledger read + resolve routes, ai_voice_agent.* intake, leased e-mail holds persisted with a transactional outbox and wired through events / outcome routes with relay routes, the n8n hold-relay workflow (status_code classified by the service) and Aircall call.tagged dispositions ending holds via CallStore.once_with_holds done): next — end holds from the AI-voice outcomes too (ai_voice_agent.ended end-reason / .summary outcomes inside apply_voice_webhook and replay_deferred_voice, same once-per-key transaction); a Smartlead PAUSED-leads read feeding HoldPlanner.reconcile over store.load_holds(); consent source on the lead (opt-in / legitimate-interest basis with evidence, missing consent -> held) checked by the dispatcher before AI-voice calls; an intake workflow pointing Aircall's webhook (call.* + ai_voice_agent.*) at /v1/calls/aircall/webhook; a summary / escalated event that arrives before the attempt has its call id kept for a later join; confirm extracted_data's live shape from one real delivery; a lead-zone hint from enrichment (04) or CRM (08) fed into /v1/calls/events timezone; Aircall intake hardening from R6 2026-12-22 (409 claimed -> 200 deferred + replay and 503 unconfigured -> 200 ignored done 2026-12-22, 0.0.19): still a shared per-company rate budget (configurable headroom below 120 / min, honour X-AircallApi-Reset), and a webhook-health check (GET /v1/webhooks active:false -> alert, re-enable with the stored events list).",
     "10 reporting (v0.1.0 shipped 2026-12-03) follow-ups: cross-channel funnel (person key = email or LinkedIn URL linked by exact identifiers, LinkedIn / call kinds from dated events, CRM meeting -> last touch in a lookback window + channels touched, HeyReach GetOverallStats reconciliation that never sums uniqueLeadsContacted per day — ROADMAP 10, R7 2026-12-04); vendor mappers into events / VendorAggregate (Smartlead leads-statistics pull + by-sent-time day-wise stats, Instantly analytics overview and webhook `variant` index -> variant name, HubSpot meetings with outcome options read per portal) once response shapes are confirmed; suggested SQL migrations for outbound_events / spend_lines used by weekly-report.json; a sequential (always-valid) A/B test or a fixed read date so daily re-reads cannot peek; maturity window learned from the observed reply-delay distribution.",
     "05 follow-ups (v0.1.0 shipped 2026-12-01): optional live Anthropic transport (stdlib urllib, opt-in, output_config.format, stop_reason checked before parse, timeout under the workflow's 60 s) scored on the eval set via clients_for= and wired into an app_from_env factory; one repair call on a parse error; grow the eval set with paraphrased injections the regex screen does not know and lines with harmless years; a batch endpoint only if per-row HTTP calls prove too slow.",
@@ -358,24 +359,11 @@
     "R8 2026-12-25 findings are from published npm tarballs and the connector docs page, not a live n8n / Claude API call: what n8n core's checkExecutionAdmission refuses for is not read; the 2.x isError loss and nullable-enum loss are read from source, not run. 14 0.0.21 Aircall-tag hold ending is tested offline only (TestClient + SQLite), never against a live Aircall delivery."
   ],
   "last_run": {
-    "date": "2026-12-25",
-    "commits": 3,
-    "notes": "Morning run, budget 3: R8 research note, 14 Aircall tag ends holds (calls 0.0.21), state update."
+    "date": "2026-12-26",
+    "commits": 1,
+    "notes": "Morning run, budget 1: R9 research note (n8n short Wait in worker, queue mode) with state folded in."
   },
   "run_log": [
-    {
-      "date": "2026-11-19",
-      "commits": 3,
-      "summary": "Research R7: funnel reporting from raw events — Smartlead event-date vs by-sent-time analytics routes, Instantly event-dated analytics and meetings = interest_status 2 labels, HubSpot meeting outcomes (search summary); ROADMAP 10 rules. 09 n8n reliability 0.0.2: POST /v1/decide for per-item n8n loops (74 offline tests; no live n8n or vendor).",
-      "sources": [
-        "https://registry.npmjs.org/@smartlead/cli (opened 2026-11-19; 0.1.0 tarball: commands/analytics.js, commands/stats.js, schemas/stats.schema.js, client.js)",
-        "https://registry.npmjs.org/@instantlyai/cli (opened 2026-11-19; 0.2.7 tarball: analytics commands, leads_update_interest_status map)",
-        "https://registry.npmjs.org/n8n-nodes-instantly (opened 2026-11-19; 0.1.7547 tarball: AnalyticsOperations.js)",
-        "https://registry.npmjs.org/@hubspot/api-client (opened 2026-11-19; generic meetings API, no property list)",
-        "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/nodes-base/nodes/Hubspot/V2/EngagementDescription.ts (opened 2026-11-19)",
-        "WebSearch: Instantly v2 analytics fields, Smartlead analytics by date, reply-rate denominators, HubSpot hs_meeting_outcome values, cost per meeting (summaries only, pages not opened)"
-      ]
-    },
     {
       "date": "2026-11-19",
       "commits": 3,
@@ -1061,6 +1049,27 @@
         "https://registry.npmjs.org/n8n",
         "https://platform.claude.com/docs/en/agents-and-tools/mcp-connector"
       ]
+    },
+    {
+      "date": "2026-12-26",
+      "commits": 1,
+      "summary": "Morning run, budget 1 (research + state in one commit). Baseline checked before work. R9: n8n-core putExecutionToWait sleeps in process (sleep with abortSignal, nothing saved, status never waiting) when acceptsResumeRequest is false and the wait < MAX_IN_PROCESS_WAIT_MS 65_000 — same code in n8n-core 2.49.9, 2.50.19, 3.7.4, 3.8.1 and master 3.8.0; Wait node passes false for After Time Interval / At Specified Time, true for webhook / form with a limit (always parked). WaitTracker on the leader polls every 60 s for waiting executions with waitTill <= now + 70 s, then claims, reloads and re-runs (queue mode -> enqueue). In queue mode a short wait holds one worker slot (default concurrency 10). Corrects the 2026-11-12 note (read only the Wait node). Instantly skip_if_in_* default still open: developer.instantly.ai ENOTFOUND, @instantlyai/sdk 1.0.0-beta.1 documents no default and sends none. Docker daemon absent, so nothing run live. Note + STACK n8n row + 1 INSIGHT + research ROADMAP + 09 README paragraph.",
+      "sources": [
+        "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/core/src/execution-engine/node-execution-context/base-execute-context.ts",
+        "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/workflow/src/constants.ts",
+        "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/nodes-base/nodes/Wait/Wait.node.ts",
+        "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/cli/src/wait-tracker.ts",
+        "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/@n8n/db/src/repositories/execution.repository.ts",
+        "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/cli/src/workflow-runner.ts",
+        "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/cli/src/commands/worker.ts",
+        "https://registry.npmjs.org/n8n-core/-/n8n-core-2.49.9.tgz",
+        "https://registry.npmjs.org/n8n-core/-/n8n-core-2.50.19.tgz",
+        "https://registry.npmjs.org/n8n-core/-/n8n-core-3.7.4.tgz",
+        "https://registry.npmjs.org/n8n-core/-/n8n-core-3.8.1.tgz",
+        "https://registry.npmjs.org/n8n-nodes-base/-/n8n-nodes-base-2.49.9.tgz",
+        "https://registry.npmjs.org/n8n/2.50.20",
+        "https://registry.npmjs.org/@instantlyai/sdk/-/sdk-1.0.0-beta.1.tgz"
+      ]
     }
   ],
   "research": {
@@ -1100,7 +1109,7 @@
       },
       "R9": {
         "name": "Orchestration & reliability",
-        "last_researched": "2026-12-16"
+        "last_researched": "2026-12-26"
       }
     }
   }

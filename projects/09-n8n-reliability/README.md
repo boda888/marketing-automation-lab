@@ -385,11 +385,12 @@ $json.headers}` yourself (the full-response headers; lists and lowercase names a
 Config of the loop: `rate_scope` is the vendor **account** (`sequencer:workspace-demo`), not
 the campaign `scope` the keys and DLQ rows use; every workflow pushing into that account must
 use the same name, configured once with `POST /v1/rate/scopes` (an unconfigured scope is a
-404 and the run fails before any push). `rate_max_wait_ms` defaults to 60,000: n8n keeps a
-Wait under 65 s in the running process and offloads longer ones to the database (docs page
-via a search summary; the Wait node's source always calls `putExecutionToWait`, so the
-threshold lives in n8n core), and a budget wait of hours (a daily cap) belongs in the DLQ,
-not in a parked execution.
+404 and the run fails before any push). `rate_max_wait_ms` defaults to 60,000: n8n core
+sleeps an "After Time Interval" Wait under 65 s (`MAX_IN_PROCESS_WAIT_MS`) inside the running
+process and parks longer ones in the database (n8n-core 2.49.9–3.8.1 source, R9 2026-12-26).
+In queue mode that in-process sleep holds one of the worker's concurrency slots (default 10)
+for the whole wait, and a budget wait of hours (a daily cap) belongs in the DLQ, not in a
+parked execution.
 
 The replay (`tests/test_n8n.py`) simulates time: a Wait parks its execution until the fake
 clock reaches its end and the execution that is ready first runs next (round robin on ties).

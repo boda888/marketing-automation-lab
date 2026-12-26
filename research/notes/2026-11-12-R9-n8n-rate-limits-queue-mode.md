@@ -50,7 +50,11 @@ the key name (e.g. `smartlead:2026-11-12T09:41`) and set the TTL once, or call t
 from a Code / HTTP step that owns its own logic.
 
 **Wait node.** In the current source, every timed wait goes through
-`putExecutionToWait(waitTill)`. The execution is parked and resumed later. Loop Over Items →
+`putExecutionToWait(waitTill)`. The execution is parked and resumed later.
+*(Correction 2026-12-26: `putExecutionToWait` in n8n core sleeps in process instead of
+parking when the wait is under 65 s and the mode is "After Time Interval" / "At Specified
+Time", in every release from 2.49.9 to 3.8.1 —
+[R9 2026-12-26](2026-12-26-R9-n8n-short-wait-in-worker-queue-mode.md).)* Loop Over Items →
 call → Wait (n s) → loop is therefore a sound way to pace one long batch inside one
 execution. It still does not coordinate with other executions. The search-summary
 community guides say the same thing: Retry On Fail is a safety net, and pacing is set from
