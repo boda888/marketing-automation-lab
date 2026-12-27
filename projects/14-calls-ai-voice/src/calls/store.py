@@ -57,6 +57,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from calls.consent import ConsentRecord, merge_consent, withdraw
 from calls.hold import Hold, HoldBook, HoldPlanner, OutboxItem, SequenceRef, end_task_holds
 from calls.queue import MapRow, PhoneMap
 from calls.tasks import OUTCOMES, CallTask, EngagementEvent, TaskEngine, TriggerRules
@@ -169,6 +170,10 @@ CREATE INDEX IF NOT EXISTS hold_outbox_state ON hold_outbox (state, id);
 CREATE TABLE IF NOT EXISTS processed_keys (
     key    TEXT PRIMARY KEY,
     result TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lead_consent (
+    lead_id TEXT PRIMARY KEY,
+    doc     TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS deferred_voice_events (
     key         TEXT PRIMARY KEY,
@@ -312,6 +317,36 @@ def event_from_doc(doc: str) -> VoiceCallEvent:
         end_reason=d.get("end_reason"),
         escalation_reason=d.get("escalation_reason"),
         answers=d.get("answers"),
+    )
+
+
+def consent_to_doc(record: ConsentRecord) -> str:
+    return json.dumps(
+        {
+            "lead_id": record.lead_id,
+            "phone": record.phone,
+            "basis": record.basis,
+            "evidence": record.evidence,
+            "captured_at": record.captured_at.isoformat(),
+            "source": record.source,
+            "withdrawn_at": _iso(record.withdrawn_at),
+            "withdrawal_evidence": record.withdrawal_evidence,
+        },
+        sort_keys=True,
+    )
+
+
+def consent_from_doc(doc: str) -> ConsentRecord:
+    d = json.loads(doc)
+    return ConsentRecord(
+        lead_id=d["lead_id"],
+        phone=d["phone"],
+        basis=d["basis"],
+        evidence=d["evidence"],
+        captured_at=datetime.fromisoformat(d["captured_at"]),
+        source=d["source"],
+        withdrawn_at=_dt(d.get("withdrawn_at")),
+        withdrawal_evidence=d.get("withdrawal_evidence"),
     )
 
 
@@ -712,6 +747,50 @@ class CallStore:
                     if before.get(phone) != r
                 ],
             )
+
+    # -- consent to AI-voice calls -----------------------------------------------------
+    @staticmethod
+    def _load_consent(db: sqlite3.Connection, lead_id: str) -> ConsentRecord | None:
+        row = db.execute("SELECT doc FROM lead_consent WHERE lead_id = ?", (lead_id,)).fetchone()
+        return consent_from_doc(row[0]) if row else None
+
+    def consent_for(self, lead_id: str) -> ConsentRecord | None:
+        """The lead's stored consent record (withdrawn ones included), or None."""
+        with self._write() as db:
+            return self._load_consent(db, lead_id)
+
+    def put_consent(self, record: ConsentRecord) -> tuple[ConsentRecord, bool]:
+        """Store `record` through `merge_consent` (raises `ConsentConflict` for an older
+        record or one captured before a withdrawal); returns (stored, changed)."""
+        with self._write() as db:
+            current = self._load_consent(db, record.lead_id)
+            merged = merge_consent(current, record)
+            if merged == current:
+                return merged, False
+            db.execute(
+                "INSERT INTO lead_consent (lead_id, doc) VALUES (?, ?) "
+                "ON CONFLICT (lead_id) DO UPDATE SET doc = excluded.doc",
+                (record.lead_id, consent_to_doc(merged)),
+            )
+            return merged, True
+
+    def withdraw_consent(
+        self, lead_id: str, at: datetime, evidence: str
+    ) -> tuple[ConsentRecord, bool] | None:
+        """Keep the withdrawal on the record; None when the lead has no record (nothing to
+        withdraw: without one the dispatcher already holds the lead)."""
+        with self._write() as db:
+            current = self._load_consent(db, lead_id)
+            if current is None:
+                return None
+            updated = withdraw(current, at, evidence)
+            if updated == current:
+                return current, False
+            db.execute(
+                "UPDATE lead_consent SET doc = ? WHERE lead_id = ?",
+                (consent_to_doc(updated), lead_id),
+            )
+            return updated, True
 
     # -- AI voice attempts -------------------------------------------------------------
     @staticmethod

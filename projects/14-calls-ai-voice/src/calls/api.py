@@ -18,6 +18,11 @@
                                             runs it; 409 while another tick runs
 ``POST /v1/calls/voice/dispatch``         {as_of?, limit?, contexts?} -> one AI-voice tick over the
                                             voice rep's CALL tasks (`calls.voice_batch`)
+``PUT  /v1/calls/consent/{lead_id}``        {phone, basis, evidence, captured_at, source} ->
+                                            the lead's AI-voice consent record (409 when
+                                            older than the stored one or than a withdrawal)
+``POST /v1/calls/consent/{lead_id}/withdraw`` {evidence, at?} -> withdrawal kept on the record
+``GET  /v1/calls/consent/{lead_id}``        the stored record (404 none)
 ``GET  /v1/calls/voice/attempts``           the attempt ledger, ``state`` filter (e.g.
                                             ``outcome_unknown``: what a person must check)
 ``POST /v1/calls/voice/attempts/{key}/resolve``  {resolution: not_placed | adopt, note,
@@ -86,6 +91,7 @@ from . import __version__
 from .aircall import AircallQueueClient, Transport
 from .aircall_voice import AircallVoiceProvider
 from .cli import ConfigError, SyncConfig, config_from_env, run_tick
+from .consent import BASES, MAX_EVIDENCE, ConsentConflict, ConsentPolicy, ConsentRecord
 from .dispositions import PayloadError, TagMap, apply_disposition, parse_aircall, verify_token
 from .hold import (
     HoldAction,
@@ -97,6 +103,7 @@ from .hold import (
     relay_result,
 )
 from .hours import CallingHours
+from .phone import normalise_phone
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
 from .store import HOLD_RESULTS, CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
@@ -209,6 +216,32 @@ class VoiceDispatchRequest(BaseModel):
     as_of: datetime | None = None  # default: the server's clock
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
     contexts: dict[str, dict[str, str]] = Field(default_factory=dict, max_length=MAX_ITEMS)
+
+
+class ConsentIn(BaseModel):
+    phone: str = Field(min_length=1, max_length=40)
+    basis: str
+    evidence: str = Field(min_length=1, max_length=MAX_EVIDENCE)
+    captured_at: datetime
+    source: str = Field(min_length=1, max_length=100)
+
+
+class WithdrawIn(BaseModel):
+    evidence: str = Field(min_length=1, max_length=MAX_EVIDENCE)
+    at: datetime | None = None  # default: the server's clock
+
+
+def consent_json(record: ConsentRecord) -> dict[str, Any]:
+    return {
+        "lead_id": record.lead_id,
+        "phone": record.phone,
+        "basis": record.basis,
+        "evidence": record.evidence,
+        "captured_at": record.captured_at.isoformat(),
+        "source": record.source,
+        "withdrawn_at": record.withdrawn_at.isoformat() if record.withdrawn_at else None,
+        "withdrawal_evidence": record.withdrawal_evidence,
+    }
 
 
 class ResolveRequest(BaseModel):
@@ -508,6 +541,43 @@ def create_app(
         report["deferred_replay"] = replay["counts"]
         return report
 
+    @app.put("/v1/calls/consent/{lead_id}", dependencies=auth)
+    def put_consent(lead_id: str, body: ConsentIn) -> dict:
+        """Record why this lead may be rung by an AI agent on this number. A re-send of the
+        same record is a no-op (`changed: false`)."""
+        _aware(body.captured_at, "captured_at")
+        phone = normalise_phone(body.phone)
+        if phone is None:
+            raise HTTPException(422, "phone is not a usable E.164 number")
+        if body.basis not in BASES:
+            raise HTTPException(422, f"basis must be one of {list(BASES)}")
+        try:
+            record = ConsentRecord(
+                lead_id, phone, body.basis, body.evidence, body.captured_at, body.source
+            )
+            stored, changed = store.put_consent(record)
+        except ConsentConflict as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"consent": consent_json(stored), "changed": changed}
+
+    @app.post("/v1/calls/consent/{lead_id}/withdraw", dependencies=auth)
+    def withdraw_consent(lead_id: str, body: WithdrawIn) -> dict:
+        at = body.at or datetime.now(UTC)
+        _aware(at, "at")
+        result = store.withdraw_consent(lead_id, at, body.evidence)
+        if result is None:
+            raise HTTPException(404, "no consent record for this lead")
+        return {"consent": consent_json(result[0]), "changed": result[1]}
+
+    @app.get("/v1/calls/consent/{lead_id}", dependencies=auth)
+    def get_consent(lead_id: str) -> dict:
+        record = store.consent_for(lead_id)
+        if record is None:
+            raise HTTPException(404, "no consent record for this lead")
+        return {"consent": consent_json(record)}
+
     @app.get("/v1/calls/voice/attempts", dependencies=auth)
     def voice_attempts(
         state: str | None = None, limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 100
@@ -739,6 +809,19 @@ def hold_planner_from_env(env: Mapping[str, str]) -> HoldPlanner | None:
         raise RuntimeError(f"e-mail holds misconfigured: {exc}") from None
 
 
+def consent_policy_from_env(env: Mapping[str, str]) -> ConsentPolicy:
+    """`CALLS_VOICE_CONSENT_BASES` (comma list, default `express_written`) and optional
+    `CALLS_VOICE_CONSENT_MAX_AGE_DAYS`. There is no switch to turn the gate off."""
+    raw = env.get("CALLS_VOICE_CONSENT_BASES", "").strip() or "express_written"
+    bases = frozenset(b.strip() for b in raw.split(",") if b.strip())
+    raw_age = env.get("CALLS_VOICE_CONSENT_MAX_AGE_DAYS", "").strip()
+    try:
+        max_age = timedelta(days=float(raw_age)) if raw_age else None
+        return ConsentPolicy(bases, max_age)
+    except (ValueError, OverflowError) as exc:
+        raise RuntimeError(f"AI-voice consent policy misconfigured: {exc}") from None
+
+
 def app_from_env() -> FastAPI:
     """App for `uvicorn --factory calls.api:app_from_env`; refuses to start without a token,
     because the API holds lead phone numbers and can cancel or reassign tasks."""
@@ -771,7 +854,12 @@ def app_from_env() -> FastAPI:
         client = AircallQueueClient(
             UrllibTransport(timeout=sync.timeout), sync.authorization, base_url=sync.base_url
         )
-        voice = VoiceDispatcher(AircallVoiceProvider(client), agent_id, hours=sync.hours)
+        voice = VoiceDispatcher(
+            AircallVoiceProvider(client),
+            agent_id,
+            hours=sync.hours,
+            consent_policy=consent_policy_from_env(os.environ),  # always on: fail closed
+        )
     end_reasons = None
     raw_end = os.environ.get("CALLS_VOICE_END_REASON_MAP", "").strip()
     if raw_end:

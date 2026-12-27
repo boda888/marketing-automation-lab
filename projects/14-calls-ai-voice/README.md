@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.24** (2026-12-27) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.25** (2026-12-27) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -142,6 +142,16 @@ decision = d.dispatch(task, now, context={"first_name": "Ada"})
   under the TCPA, so prior express consent is needed, written for marketing calls (law-firm
   summaries via search, ruling text not opened; not legal advice). Which bases count where
   is the operator's policy, not a guessed default.
+  Persisted (0.0.25) in the store's `lead_consent` table (`put_consent` / `withdraw_consent`
+  / `consent_for`); the dispatch tick reads each lead's record from the store right before
+  its create, so a withdrawal that lands mid-tick holds the next call. Routes:
+  `PUT /v1/calls/consent/{lead_id}` `{phone, basis, evidence, captured_at, source}` (phone
+  normalised to E.164, re-send = `changed: false`, 409 for an older record or one captured
+  before a withdrawal), `POST /v1/calls/consent/{lead_id}/withdraw` `{evidence, at?}` (404
+  without a record — the lead is held anyway), `GET /v1/calls/consent/{lead_id}`. The
+  service built by `app_from_env` always runs the gate: `CALLS_VOICE_CONSENT_BASES` (comma
+  list, default `express_written`) and optional `CALLS_VOICE_CONSENT_MAX_AGE_DAYS`; there is
+  no switch to turn it off.
 - **Own idempotency key** per task attempt (`attempt_key`: same task + attempt number ->
   same key; a callback gets a new one). One key creates at most one call; a later
   dispatch for it returns `in_flight` with its state.
@@ -223,7 +233,9 @@ Per tick:
 The report has one decision per task, counts by action, `waiting`, `remaining`, `stopped`
 and every `outcome_unknown` attempt in the ledger. `ok` is false whenever a person should
 look. Env: `CALLS_VOICE_AGENT_ID` + `CALLS_VOICE_REP`, with the queue sync's Aircall
-credentials. A voice rep that also has an Aircall user id is refused at start-up.
+credentials, plus the consent policy (`CALLS_VOICE_CONSENT_BASES`, see the consent gate
+above: a lead without an accepted record is `held: consent_missing` on every tick until one
+is recorded). A voice rep that also has an Aircall user id is refused at start-up.
 
 ```bash
 curl -X POST localhost:8000/v1/calls/voice/dispatch -H "Authorization: Bearer $CALLS_API_TOKEN" \

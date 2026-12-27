@@ -16,7 +16,9 @@ Per tick:
    `limit`, so calls waiting for their outcome cannot starve new tasks;
 3. the rest, oldest first, up to `limit`, go through `dispatch_voice` one by one. Before
    each one the task and the lead's stop state are **re-read from the store**, so an
-   unsubscribe or a meeting that lands mid-tick stops the next create;
+   unsubscribe or a meeting that lands mid-tick stops the next create; with a consent
+   policy on the dispatcher, the lead's consent record is read from the store for each
+   task too, so a withdrawal that lands mid-tick holds the next create;
 4. an exception from a provider (a bug, not an answer) stops the tick: the attempt's claim
    was committed before the send, so the ledger already says `outcome_unknown`, and the
    remaining tasks wait for the next tick instead of repeating the failure.
@@ -73,7 +75,8 @@ def dispatch_due(
 
     `contexts` maps lead id -> agent variables (first name, company...) sent with that
     lead's call. `dispatcher.stop_reason` is replaced for the tick by the store's live
-    stop state and put back afterwards."""
+    stop state and `dispatcher.consent` by the store's consent records; both are put back
+    afterwards."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     if not voice_rep:
@@ -99,7 +102,8 @@ def dispatch_due(
 
     decisions: list[dict[str, Any]] = []
     stopped: str | None = None
-    original_stop = dispatcher.stop_reason
+    original_stop, original_consent = dispatcher.stop_reason, dispatcher.consent
+    dispatcher.consent = store.consent_for
     try:
         for task_id in due[:limit]:
             live = store.load_engine()
@@ -127,7 +131,7 @@ def dispatch_due(
                  "reason": d.reason, "attempt": attempt_json(d.attempt)}
             )  # fmt: skip
     finally:
-        dispatcher.stop_reason = original_stop
+        dispatcher.stop_reason, dispatcher.consent = original_stop, original_consent
 
     counts: dict[str, int] = {}
     for d in decisions:
