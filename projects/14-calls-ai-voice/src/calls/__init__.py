@@ -2,6 +2,7 @@
 
 from calls.aircall import AircallQueueClient, apply_plan, basic_auth, sync_queues
 from calls.aircall_voice import AircallVoiceProvider
+from calls.consent import ConsentPolicy, ConsentRecord
 from calls.dispositions import TagMap, apply_disposition, parse_aircall
 from calls.hold import Hold, HoldBook, HoldPlanner, OutboxItem, SequenceRef
 from calls.phone import normalise_phone
@@ -17,13 +18,15 @@ from calls.tasks import (
 )
 from calls.voice import FakeVoiceProvider, VoiceDispatcher, VoiceProvider
 
-__version__ = "0.0.23"
+__version__ = "0.0.24"
 
 __all__ = [
     "AircallQueueClient",
     "AircallVoiceProvider",
     "CallStore",
     "CallTask",
+    "ConsentPolicy",
+    "ConsentRecord",
     "EngagementEvent",
     "FakeVoiceProvider",
     "Hold",

@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.23** (2026-12-26) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.24** (2026-12-27) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -128,6 +128,20 @@ decision = d.dispatch(task, now, context={"first_name": "Ada"})
   outcome); the number is not in `dnc`; the lead's local time is inside the calling window
   (`held`: `outside_calling_hours`, `timezone_unknown`, or `calling_window_closing` when
   under 60 s are left). An unresolved attempt passes the gates again before any re-send.
+- **Consent gate** (`calls.consent`, 0.0.24): with `consent_policy=ConsentPolicy(...)` and
+  `consent=<lead_id -> ConsentRecord | None>`, no call leaves without a record for this lead
+  **and this number** that names its basis (`express_written` / `express` /
+  `legitimate_interest`), evidence a person can check (form id, recording ref, LIA doc),
+  capture time and source. Fail closed: no record -> `held: consent_missing`; another
+  number -> `consent_other_number`; a basis the policy does not accept (default: only
+  `express_written`) -> `consent_basis_not_allowed:<basis>`; older than `max_age` ->
+  `consent_stale`; captured in the future -> `consent_in_future`; withdrawn -> `skipped:
+  consent_withdrawn`. A withdrawal stays on the record, and `merge_consent` refuses an older
+  record or one captured before the withdrawal, so a re-imported opt-in cannot revive it.
+  Why: the FCC's 2024 ruling (FCC 24-17) treats AI-generated voices as artificial voice
+  under the TCPA, so prior express consent is needed, written for marketing calls (law-firm
+  summaries via search, ruling text not opened; not legal advice). Which bases count where
+  is the operator's policy, not a guessed default.
 - **Own idempotency key** per task attempt (`attempt_key`: same task + attempt number ->
   same key; a callback gets a new one). One key creates at most one call; a later
   dispatch for it returns `in_flight` with its state.

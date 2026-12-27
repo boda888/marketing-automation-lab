@@ -3,8 +3,10 @@
 A human dialer only *queues* a number (calls.queue); an AI voice agent *places* the call,
 so everything that would stop a rep must be checked by code before the create request
 leaves: the task is still `call`, the lead is not stopped (unsubscribe, meeting, DNC heard
-on an earlier call), the number is not on a do-not-call list, and the lead's local time is
-inside the calling window. A failed gate creates nothing and says why.
+on an earlier call), the number is not on a do-not-call list, the lead has a consent record
+for this number that the operator's policy accepts (calls.consent; with a policy set, no
+record -> held), and the lead's local time is inside the calling window. A failed gate
+creates nothing and says why.
 
 Creation is the dangerous step. A timeout or 5xx after the request left means a call may
 or may not exist, and a blind re-send can ring the same person twice. So:
@@ -38,6 +40,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
+from calls.consent import ConsentPolicy, ConsentRecord, consent_block
 from calls.hours import CallingHours, lead_zone
 from calls.tasks import CallTask
 
@@ -164,6 +167,10 @@ class VoiceDispatcher:
     lifetime: timedelta = timedelta(hours=1)
     dnc: Collection[str] = frozenset()  # E.164 numbers on a do-not-call list
     stop_reason: Callable[[str], str | None] = lambda lead_id: None
+    # with a policy, no call leaves without a consent record that passes it (fail closed);
+    # `consent(lead_id)` is replaced per tick by the store's records (calls.voice_batch)
+    consent_policy: ConsentPolicy | None = None
+    consent: Callable[[str], ConsentRecord | None] = lambda lead_id: None
     attempts: dict[str, VoiceAttempt] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -182,6 +189,12 @@ class VoiceDispatcher:
             return ("skipped", f"lead stopped: {stop}")
         if task.phone in self.dnc:
             return ("skipped", "do_not_call")
+        if self.consent_policy is not None:
+            blocked = consent_block(
+                self.consent(task.lead_id), self.consent_policy, task.phone, as_of
+            )
+            if blocked:
+                return blocked
         expires = as_of + self.lifetime
         if self.hours is not None:
             held = self.hours.hold_reason(task.phone, task.timezone, as_of)
