@@ -6,7 +6,7 @@ call list kept beside it in a sheet drifts — leads who booked or unsubscribed 
 rung, the same number sits in a rep's dialer twice, and when the call ends nobody can tell
 which lead it was, because the dialer queue holds only a phone number.
 
-Status: **0.0.25** (2026-12-27) — call-task engine, dialer-queue sync plan, a SQLite store
+Status: **0.0.26** (2026-12-28) — call-task engine, dialer-queue sync plan, a SQLite store
 for both, a FastAPI service over the store, an Aircall tag -> outcome intake, an Aircall
 Power Dialer client that runs the whole queue sync (read -> plan -> apply -> commit), a
 stdlib HTTP transport for it, a `calls-sync-queues` CLI and an authenticated
@@ -397,8 +397,8 @@ for item in store.claim_hold_actions(now):         # relay: oldest pending reque
   `pending` — pause / resume / stop set a state, so a second delivery does no harm — until
   `max_attempts` (5), then `failed`; `failed` is a definitive refusal. `hold_outbox("failed")`
   is the review list; a late answer for a finished request is refused, never reopens it.
-- `load_holds()` is the snapshot `HoldPlanner.reconcile` compares against the vendor's
-  paused leads.
+- `load_holds()` is a read-only snapshot; `reconcile_holds(planner, vendor, campaign, paused,
+  now, apply=)` compares one campaign's holds with the vendor's paused set.
 
 **Through the API (0.0.18).** Holds are off unless `CALLS_HOLD_CAMPAIGNS` is set
 (comma-separated campaign ids, or `*`; `CALLS_HOLD_LEASE_HOURS` 48,
@@ -453,8 +453,22 @@ post the status code back → count `sent` / `retry` / `failed` / `unreported`.
   answers in `tests/test_n8n_hold_relay.py`. Not run in a live n8n and not sent to any
   sequencer; the node parameter names were read from `n8n-nodes-base` 3.7.5.
 
-Not wired yet: outcomes from Aircall tags and AI-voice summaries (the lease still ends those
-holds), and the vendor's paused-leads read for `reconcile`.
+Aircall tags (0.0.21) and AI-voice end reasons / summaries (0.0.22) also end holds.
+
+**Reconcile against Smartlead's paused leads (0.0.26, `calls.smartlead_paused`).** The
+caller (n8n or the 06 adapter) pages `GET /campaigns/{id}/leads?status=PAUSED&offset=&limit=100`
+(`paused_page_request`) and posts every page body with its offset to
+`POST /v1/calls/holds/reconcile/smartlead`. `read_paused_pages` accepts only a complete
+read — pages from offset 0 with no gap, a `total_leads` that does not move, the read
+ending on a short page or at `total_leads`, every row with `lead.id` and `status` — and
+otherwise the route answers 422 and changes nothing. Each row's own `status` is checked,
+so a server that ignored the filter cannot make in-progress leads look paused. Only that
+campaign's holds are compared; a ref with a request still `pending` in the outbox is
+returned as `in_flight` (never re-queued, never reported missing). `apply: false` (default)
+reports `resume` / `foreign` / `missing`; `apply: true` queues the resumes and releases a
+lapsed lease in one transaction. Shapes come from Smartlead's reference as summarised by a
+web search on 2026-12-28 (host unreachable) and `@smartlead/cli` 0.1.0; no live Smartlead
+call was made. Not yet: lemlist's paused-lead read, and an n8n schedule for this route.
 
 ### Persistence (`calls.store`)
 
@@ -501,6 +515,7 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
 | `GET /v1/calls/holds` | `?state=&task_id=` → stored e-mail holds; 503 while holds are off |
 | `GET /v1/calls/holds/outbox` | `?state=pending\|sent\|failed&limit=` → queued vendor requests (`failed` = review) |
 | `POST /v1/calls/holds/expire` | `{as_of?}` → lapsed leases released, resumes queued |
+| `POST /v1/calls/holds/reconcile/smartlead` | `{campaign_id, pages: [{offset, body}], apply?, as_of?}` → `read`, `resume`, `in_flight`, `foreign`, `missing`, `queued`; 422 incomplete read, 503 holds off |
 | `POST /v1/calls/holds/outbox/claim` | `{limit?}` → requests to send now: oldest pending per lead, claimed for 2 min by the server's clock |
 | `POST /v1/calls/holds/outbox/{id}/result` | `{result: sent \| retry \| failed, error?}` or `{status_code: int \| null, error?}` (classified by the service); exactly one of the two, else 422; 404 unknown, 409 already finished |
 | `POST /v1/calls/voice/attempts/{key}/resolve` | `{resolution: not_placed \| adopt, note, call_id?, provider_status?}` → the resolved attempt; 404 / 409 / 422 |

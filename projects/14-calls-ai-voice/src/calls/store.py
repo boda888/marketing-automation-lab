@@ -50,7 +50,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -58,7 +58,15 @@ from pathlib import Path
 from typing import Any
 
 from calls.consent import ConsentRecord, merge_consent, withdraw
-from calls.hold import Hold, HoldBook, HoldPlanner, OutboxItem, SequenceRef, end_task_holds
+from calls.hold import (
+    Hold,
+    HoldBook,
+    HoldPlanner,
+    HoldReconcile,
+    OutboxItem,
+    SequenceRef,
+    end_task_holds,
+)
 from calls.queue import MapRow, PhoneMap
 from calls.tasks import OUTCOMES, CallTask, EngagementEvent, TaskEngine, TriggerRules
 from calls.voice import (
@@ -602,6 +610,61 @@ class CallStore:
         """Read-only snapshot (e.g. for `HoldPlanner.reconcile`); changes are not saved."""
         with self._write() as db:
             return self._load_book(db)
+
+    def reconcile_holds(
+        self,
+        planner: HoldPlanner,
+        vendor: str,
+        campaign_id: str,
+        paused: Iterable[SequenceRef],
+        now: datetime,
+        *,
+        apply: bool = False,
+    ) -> tuple[HoldReconcile, list[SequenceRef], list[OutboxItem]]:
+        """Reconcile one campaign's holds against the vendor's complete paused set.
+
+        Only holds of this vendor + campaign are compared (a read of one campaign says
+        nothing about another). A ref that already has a `pending` request in the outbox
+        (a resume not yet sent, or a pause not yet landed) is left to the relay and
+        returned in `in_flight`, never queued twice or reported as missing.
+        With `apply`, the remaining resumes are queued and an expired `held` hold is
+        released, in one transaction; otherwise nothing is written.
+        Returns (reconcile with only the resumes still to send, in_flight, queued).
+        """
+        paused = [r for r in paused if (r.vendor, r.campaign_id) == (vendor, campaign_id)]
+        with self._write() as db:
+            book = self._load_book(db)
+            before = dict(book.holds)
+            scoped = {
+                ref: h
+                for ref, h in book.holds.items()
+                if (ref.vendor, ref.campaign_id) == (vendor, campaign_id)
+            }
+            pending = {
+                SequenceRef(v, c, lead)
+                for v, c, lead in db.execute(
+                    "SELECT vendor, campaign_id, lead_id FROM hold_outbox "
+                    "WHERE state = 'pending' AND vendor = ? AND campaign_id = ?",
+                    (vendor, campaign_id),
+                )
+            }
+            result = planner.reconcile(paused, scoped, now)
+            todo = [a for a in result.resume if a.ref not in pending]
+            missing = tuple(h for h in result.missing if h.ref not in pending)
+            in_flight = sorted(
+                ({a.ref for a in result.resume} | {h.ref for h in result.missing}) & pending,
+                key=lambda r: r.lead_id,
+            )
+            if apply:
+                for action in todo:
+                    hold = scoped[action.ref]
+                    if hold.state == "held":  # lease ran out and nobody expired it
+                        hold = replace(
+                            hold, state="released", ended_at=now, end_reason="lease_expired"
+                        )
+                    book.apply(hold, action, hold.task_id, now)
+                self._save_book(db, book, before)
+        return replace(result, resume=tuple(todo), missing=missing), in_flight, book.queued
 
     def expire_holds(self, planner: HoldPlanner, now: datetime) -> list[OutboxItem]:
         """Release every hold whose lease ran out and queue its resume, in one transaction."""

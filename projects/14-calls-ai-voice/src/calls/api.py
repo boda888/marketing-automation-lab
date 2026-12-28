@@ -105,6 +105,7 @@ from .hold import (
 from .hours import CallingHours
 from .phone import normalise_phone
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
+from .smartlead_paused import IncompletePausedRead, read_paused_pages
 from .store import HOLD_RESULTS, CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
 from .ticklock import TickBusy
@@ -165,6 +166,20 @@ class HoldResultIn(BaseModel):
     result: str | None = None
     status_code: int | None = Field(default=None, ge=100, le=599)
     error: str | None = Field(default=None, max_length=500)  # status code + vendor message
+
+
+class PausedPageIn(BaseModel):
+    offset: int = Field(ge=0)  # the offset this page was requested at
+    body: Any  # Smartlead's page body as received: {total_leads, data: [...]}
+
+
+class SmartleadReconcileIn(BaseModel):
+    """Every page of `GET /campaigns/{id}/leads?status=PAUSED` for one campaign."""
+
+    campaign_id: str = Field(min_length=1, max_length=64)
+    pages: list[PausedPageIn] = Field(min_length=1, max_length=500)
+    apply: bool = False  # false = report only; true = queue the resumes in the outbox
+    as_of: datetime | None = None  # default: the server's clock
 
 
 class EventsRequest(BaseModel):
@@ -753,6 +768,34 @@ def create_app(
         _aware(as_of, "as_of")
         items = store.expire_holds(planner, as_of)
         return {"expired": len(items), "queued": [outbox_json(i) for i in items]}
+
+    @app.post("/v1/calls/holds/reconcile/smartlead", dependencies=auth)
+    def hold_reconcile_smartlead(req: SmartleadReconcileIn) -> dict:
+        """Compare one campaign's paused leads with this lab's holds. An incomplete read
+        (gap, moving total, row without lead id / status) is refused with 422 and changes
+        nothing: reconcile against part of the set would resume or flag the wrong leads."""
+        planner = _holds_on()
+        as_of = req.as_of or datetime.now(UTC)
+        _aware(as_of, "as_of")
+        try:
+            read = read_paused_pages(req.campaign_id, [(p.offset, p.body) for p in req.pages])
+        except IncompletePausedRead as exc:
+            raise HTTPException(422, f"incomplete paused read: {exc}") from None
+        result, in_flight, queued = store.reconcile_holds(
+            planner, "smartlead", read.campaign_id, read.paused, as_of, apply=req.apply
+        )
+        return {
+            "campaign_id": read.campaign_id,
+            "applied": req.apply,
+            "read": {"pages": read.pages, "rows": read.rows, "paused": len(read.paused),
+                     "not_paused": read.not_paused, "total_leads": read.total},
+            "resume": [{"lead_id": a.ref.lead_id, "reason": a.reason} for a in result.resume],
+            "in_flight": [r.lead_id for r in in_flight],
+            "foreign": [r.lead_id for r in result.foreign],
+            "missing": [{"task_id": h.task_id, "lead_id": h.ref.lead_id,
+                         "paused_at": h.paused_at.isoformat()} for h in result.missing],
+            "queued": [outbox_json(i) for i in queued],
+        }  # fmt: skip
 
     @app.post("/v1/calls/holds/outbox/claim", dependencies=auth)
     def hold_claim(req: Annotated[HoldClaimRequest | None, Body()] = None) -> dict:
