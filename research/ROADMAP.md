@@ -21,7 +21,8 @@ can apply, a catalogue row, or a lab roadmap item.
 - [x] Airtable as the ops database behind Clay: API limits, upsert on duplicate keys, n8n node batching / polling, client retries → [note](notes/2026-11-02-R1-airtable-ops-db-sync.md) (behaviour from n8n + airtable.js source; limits only as search summary)
 - [ ] Open Airtable's own API reference (blocked 2026-11-02): confirm 5 req/s per base, 30 s penalty, `performUpsert` multiple-match error text, records per base per plan, and what Airtable automations count against
 - [x] Postgres / Supabase instead of Airtable as the ops DB: when practitioners switch (row counts, cost, concurrency), and how Clay writes to it (HTTP API column vs Supabase integration) → [note](notes/2026-11-13-R1-supabase-ops-db-clay-n8n.md) (upsert / transaction / paging behaviour from n8n + PostgREST + Postgres source; plan limits from Supabase docs source; Clay side only search summaries)
-- [ ] Open supabase.com docs when reachable: Data API max-rows default, Free / Pro price page, any REST rate limit; confirm on a live project that a merge-duplicates bulk POST with a duplicate key returns 21000 and writes nothing
+- [x] Supabase Data API max-rows default, Free / Pro prices, any REST rate limit → [note](notes/2026-12-29-R1-supabase-max-rows-upsert-defaults-plans.md) (1,000 rows default, unlimited API requests on Free, DIY 420 write limit, Pro $25 incl. one Micro project; from Supabase docs / pricing source on GitHub — supabase.com proxy 403; nothing run live)
+- [ ] On a live Supabase project: does a merge-duplicates bulk POST with a duplicate key return 21000 and write nothing, and does a row missing a `columns` key overwrite an existing value with `null` on merge (with and without `Prefer: missing=default`)?
 - [ ] Clay's own docs for HTTP API column → Supabase: retries on 5xx / 429, rows per second, and whether a failed request can be re-run per row without re-spending enrichment credits
 
 ## R2 · Signals & research
