@@ -7,7 +7,9 @@ from calls import CallStore
 from calls.api import create_app
 from calls.hold import Hold, HoldAction, HoldPlanner, SequenceRef
 from calls.smartlead_paused import (
+    CampaignToRead,
     IncompletePausedRead,
+    campaigns_to_read,
     paused_page_request,
     read_paused_pages,
 )
@@ -209,3 +211,57 @@ def test_route_needs_auth_and_holds_configured(store):
     assert bare.post("/v1/calls/holds/reconcile/smartlead", json=body).status_code == 401
     r = bare.post("/v1/calls/holds/reconcile/smartlead", json=body, headers=AUTH)
     assert r.status_code == 503
+
+
+# -- which campaigns to read --------------------------------------------------------------
+
+
+def ended(lead, state, campaign, at, vendor="smartlead"):
+    r = SequenceRef(vendor, campaign, str(lead))
+    return Hold("t-1", r, at - timedelta(days=1), at + timedelta(days=1), state, at, "x")
+
+
+def test_campaigns_come_from_smartlead_holds_still_open_or_recently_ended():
+    holds = [
+        hold(1),  # held in 101
+        ended(2, "released", "101", T0 - timedelta(days=3)),
+        ended(3, "stopped", "202", T0 - timedelta(days=29)),  # inside the 30-day window
+        ended(4, "released", "303", T0 - timedelta(days=31)),  # too old: not read
+        Hold("t-2", SequenceRef("lemlist", "404", "5"), T0, T0 + timedelta(days=2)),
+    ]
+    todo = campaigns_to_read(holds, T0)
+    assert todo == [CampaignToRead("101", 1, 1, 0), CampaignToRead("202", 0, 0, 1)]
+    assert [c.campaign_id for c in campaigns_to_read(holds, T0, timedelta(days=5))] == ["101"]
+    old_held = Hold("t-3", ref(6, "505"), T0 - timedelta(days=90), T0 - timedelta(days=88))
+    assert [c.campaign_id for c in campaigns_to_read([old_held], T0)] == ["505"]  # lapsed
+    with pytest.raises(ValueError):
+        campaigns_to_read(holds, T0, timedelta(0))
+
+
+def test_campaigns_route_lists_each_with_its_first_page_request(client, store):
+    now = datetime.now(UTC)
+    seed(store, hold(1), hold(2, "released", campaign="202"))
+    with store.holds() as book:  # ended long ago: no longer read
+        h = ended(3, "released", "303", now - timedelta(days=40))
+        book.holds[h.ref] = h
+    r = client.get("/v1/calls/holds/reconcile/smartlead/campaigns", headers=AUTH)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["vendor"] == "smartlead" and out["page_limit"] == 100 and out["count"] == 1
+    [row] = out["campaigns"]
+    assert row["campaign_id"] == "101" and row["holds"] == {"held": 1, "released": 0, "stopped": 0}
+    assert row["request"] == paused_page_request("101")
+    # 202's hold has no ended_at (seeded as released without one): never counts as recent
+    r = client.get(
+        "/v1/calls/holds/reconcile/smartlead/campaigns?ended_within_days=60", headers=AUTH
+    )
+    assert [c["campaign_id"] for c in r.json()["campaigns"]] == ["101", "303"]
+    bad = "/v1/calls/holds/reconcile/smartlead/campaigns?ended_within_days=0"
+    assert client.get(bad, headers=AUTH).status_code == 422
+
+
+def test_campaigns_route_needs_auth_and_holds_configured(store):
+    bare = TestClient(create_app(store, api_token=TOKEN))
+    url = "/v1/calls/holds/reconcile/smartlead/campaigns"
+    assert bare.get(url).status_code == 401
+    assert bare.get(url, headers=AUTH).status_code == 503

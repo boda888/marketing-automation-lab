@@ -44,6 +44,10 @@
                                             {status_code: int | null, error?} classified
                                             by the service (2xx sent; null / 408 / 425 /
                                             429 / 5xx retry; other 4xx failed)
+``GET  /v1/calls/holds/reconcile/smartlead/campaigns`` -> campaigns with Smartlead holds
+                                            (held, or ended in ?ended_within_days=30)
+``POST /v1/calls/holds/reconcile/smartlead`` {campaign_id, pages, apply?} -> resume /
+                                            missing / foreign (complete reads only)
 ``GET  /healthz``
 
 E-mail holds are off unless the app gets a ``HoldPlanner`` (``CALLS_HOLD_CAMPAIGNS``). Then an
@@ -105,7 +109,13 @@ from .hold import (
 from .hours import CallingHours
 from .phone import normalise_phone
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
-from .smartlead_paused import IncompletePausedRead, read_paused_pages
+from .smartlead_paused import (
+    PAGE_LIMIT,
+    IncompletePausedRead,
+    campaigns_to_read,
+    paused_page_request,
+    read_paused_pages,
+)
 from .store import HOLD_RESULTS, CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
 from .ticklock import TickBusy
@@ -768,6 +778,27 @@ def create_app(
         _aware(as_of, "as_of")
         items = store.expire_holds(planner, as_of)
         return {"expired": len(items), "queued": [outbox_json(i) for i in items]}
+
+    @app.get("/v1/calls/holds/reconcile/smartlead/campaigns", dependencies=auth)
+    def hold_reconcile_smartlead_campaigns(
+        ended_within_days: Annotated[int, Query(ge=1, le=365)] = 30,
+    ) -> dict:
+        """The campaigns a reconcile pass reads, each with its first page request
+        (`offset` 0; the caller steps it by `page_limit` until a short page)."""
+        _holds_on()
+        todo = campaigns_to_read(
+            store.load_holds().holds.values(),
+            datetime.now(UTC),
+            timedelta(days=ended_within_days),
+        )
+        rows = [
+            {"campaign_id": c.campaign_id,
+             "holds": {"held": c.held, "released": c.released, "stopped": c.stopped},
+             "request": paused_page_request(c.campaign_id)}
+            for c in todo
+        ]  # fmt: skip
+        return {"vendor": "smartlead", "page_limit": PAGE_LIMIT, "count": len(rows),
+                "campaigns": rows}  # fmt: skip
 
     @app.post("/v1/calls/holds/reconcile/smartlead", dependencies=auth)
     def hold_reconcile_smartlead(req: SmartleadReconcileIn) -> dict:

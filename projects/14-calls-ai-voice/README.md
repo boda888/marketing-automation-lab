@@ -468,7 +468,14 @@ returned as `in_flight` (never re-queued, never reported missing). `apply: false
 reports `resume` / `foreign` / `missing`; `apply: true` queues the resumes and releases a
 lapsed lease in one transaction. Shapes come from Smartlead's reference as summarised by a
 web search on 2026-12-28 (host unreachable) and `@smartlead/cli` 0.1.0; no live Smartlead
-call was made. Not yet: lemlist's paused-lead read, and an n8n schedule for this route.
+call was made.
+
+Which campaigns to read (0.0.27): `GET /v1/calls/holds/reconcile/smartlead/campaigns`
+lists every campaign with a Smartlead hold that is `held`, or ended within
+`?ended_within_days=` (30), each with its first page request and `page_limit`. The list is
+taken from the stored holds, not `CALLS_HOLD_CAMPAIGNS`: that setting is not per vendor,
+can be `*`, and a campaign dropped from it may still hold leads whose resume never landed.
+Not yet: lemlist's paused-lead read, and an n8n schedule for this route.
 
 ### Persistence (`calls.store`)
 
@@ -515,6 +522,7 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
 | `GET /v1/calls/holds` | `?state=&task_id=` → stored e-mail holds; 503 while holds are off |
 | `GET /v1/calls/holds/outbox` | `?state=pending\|sent\|failed&limit=` → queued vendor requests (`failed` = review) |
 | `POST /v1/calls/holds/expire` | `{as_of?}` → lapsed leases released, resumes queued |
+| `GET /v1/calls/holds/reconcile/smartlead/campaigns` | `?ended_within_days=30` → `campaigns: [{campaign_id, holds: {held, released, stopped}, request}]`, `page_limit`; 503 holds off |
 | `POST /v1/calls/holds/reconcile/smartlead` | `{campaign_id, pages: [{offset, body}], apply?, as_of?}` → `read`, `resume`, `in_flight`, `foreign`, `missing`, `queued`; 422 incomplete read, 503 holds off |
 | `POST /v1/calls/holds/outbox/claim` | `{limit?}` → requests to send now: oldest pending per lead, claimed for 2 min by the server's clock |
 | `POST /v1/calls/holds/outbox/{id}/result` | `{result: sent \| retry \| failed, error?}` or `{status_code: int \| null, error?}` (classified by the service); exactly one of the two, else 422; 404 unknown, 409 already finished |

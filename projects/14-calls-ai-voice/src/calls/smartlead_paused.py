@@ -27,10 +27,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
-from calls.hold import SequenceRef
+from calls.hold import Hold, SequenceRef
 
 PAGE_LIMIT = 100
+ENDED_WITHIN = timedelta(days=30)  # an older ended hold has nothing left to resume
 STATUSES = ("STARTED", "INPROGRESS", "COMPLETED", "PAUSED", "STOPPED")
 
 
@@ -133,3 +135,40 @@ def read_paused_pages(campaign_id: str, pages: Iterable[tuple[int, object]]) -> 
     if total is not None and rows_seen != total:
         raise IncompletePausedRead(f"read {rows_seen} rows, total_leads says {total}")
     return PausedRead(campaign_id, frozenset(paused), count, rows_seen, not_paused, total)
+
+
+@dataclass(frozen=True)
+class CampaignToRead:
+    campaign_id: str
+    held: int
+    released: int
+    stopped: int
+
+
+def campaigns_to_read(
+    holds: Iterable[Hold], now: datetime, ended_within: timedelta = ENDED_WITHIN
+) -> list[CampaignToRead]:
+    """The Smartlead campaigns a reconcile pass should read, from this lab's own holds.
+
+    Taken from the holds, not from `CALLS_HOLD_CAMPAIGNS`: that list is not per vendor
+    (an id there may be a lemlist campaign) and can be `*`, and a campaign dropped from
+    it may still hold leads whose resume never landed. A campaign is listed while any of
+    its Smartlead holds is `held`, or ended within `ended_within` of `now` (a resume
+    that never reached the vendor shows up in the next read; after that window the
+    campaign is no longer read). Counts are of the holds inside that window.
+    """
+    if ended_within <= timedelta(0):
+        raise ValueError("ended_within must be positive")
+    since = now - ended_within
+    counts: dict[str, dict[str, int]] = {}
+    for h in holds:
+        if h.ref.vendor != "smartlead":
+            continue
+        if h.state != "held" and (h.ended_at is None or h.ended_at < since):
+            continue
+        row = counts.setdefault(h.ref.campaign_id, {"held": 0, "released": 0, "stopped": 0})
+        row[h.state] = row.get(h.state, 0) + 1
+    return [
+        CampaignToRead(cid, c["held"], c["released"], c["stopped"])
+        for cid, c in sorted(counts.items())
+    ]
