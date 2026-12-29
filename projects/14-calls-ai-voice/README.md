@@ -21,7 +21,9 @@ for a person to read the ledger and resolve an `outcome_unknown` attempt without
 leased e-mail holds stored with the task change, their vendor requests in an outbox that
 the API opens, ends and hands to a relay — an n8n schedule
 ([`n8n/hold-relay-tick.json`](n8n/hold-relay-tick.json)) that sends them through the
-sequencer's API and reports the vendor's status code back.
+sequencer's API and reports the vendor's status code back, with a second schedule
+([`n8n/hold-reconcile-smartlead.json`](n8n/hold-reconcile-smartlead.json)) that checks
+those holds against Smartlead's paused leads.
 
 ## What exists
 
@@ -475,7 +477,22 @@ lists every campaign with a Smartlead hold that is `held`, or ended within
 `?ended_within_days=` (30), each with its first page request and `page_limit`. The list is
 taken from the stored holds, not `CALLS_HOLD_CAMPAIGNS`: that setting is not per vendor,
 can be `*`, and a campaign dropped from it may still hold leads whose resume never landed.
-Not yet: lemlist's paused-lead read, and an n8n schedule for this route.
+
+**The n8n reconcile schedule.**
+[`n8n/hold-reconcile-smartlead.json`](n8n/hold-reconcile-smartlead.json) runs every 6
+hours: list the campaigns → one at a time (Loop Over Items, batch 1) read every paused
+page with the HTTP Request node's own pagination (`offset = $pageCount * 100`; n8n core's
+pagination helper starts `$pageCount` at 0, read 2026-12-29) behind a Smartlead Query Auth
+credential, stopping on a non-200, a short page or `total_leads` reached, at most 50 pages
+→ post the pages whole to the reconcile route → count per campaign. A failed page fails
+the campaign's read and nothing is posted; a read the service refuses (422) is reported
+as `incomplete`. `apply` in Config is `false` (report only) until the owner turns it on;
+then resumes go to the outbox and `hold-relay-tick.json` sends them. The alert fires on a
+failed or refused campaign, any `missing` hold, or (report only) anything to resume, and
+carries counts and campaign ids only. Checked by `tests/test_n8n_hold_reconcile.py`: the
+stop rule, Code nodes and IF rules mirrored in Python and run against the routes with a
+fake Smartlead; never imported into a live n8n and never sent to Smartlead.
+Not yet: lemlist's paused-lead read.
 
 ### Persistence (`calls.store`)
 
