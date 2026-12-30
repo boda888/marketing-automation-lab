@@ -256,10 +256,11 @@
     "2026-12-27: 14 calls 0.0.24–0.0.25 — AI-voice consent gate: ConsentRecord per lead + number (basis express_written / express / legitimate_interest, evidence, captured_at, source, withdrawal with its own evidence kept on the record), ConsentPolicy (accepted bases, default express_written; optional max age), VoiceDispatcher holds without a passing record (consent_missing / other_number / basis_not_allowed / stale / in_future) and skips a withdrawn one, also before re-sending outcome_unknown; merge_consent refuses older records and opt-ins captured before a withdrawal; lead_consent table, dispatch_due reads consent from the store per task (mid-tick withdrawal holds the next create), PUT / GET /v1/calls/consent/{lead_id} + POST .../withdraw, app_from_env always on via CALLS_VOICE_CONSENT_BASES / CALLS_VOICE_CONSENT_MAX_AGE_DAYS.",
     "2026-12-28: 14 calls 0.0.26 — Smartlead PAUSED read for hold reconcile: paused_page_request (GET /campaigns/{id}/leads?status=PAUSED, limit 100), read_paused_pages (pages from offset 0 with no gap, total_leads must not move, ends on a short page or at total, every row needs lead.id + status, non-PAUSED rows counted not_paused, else IncompletePausedRead), CallStore.reconcile_holds scoped to one vendor + campaign with pending outbox refs reported as in_flight (never re-queued, never missing), apply=true queues resumes and releases lapsed leases in one transaction; POST /v1/calls/holds/reconcile/smartlead (422 on incomplete read, nothing written).",
     "2026-12-29 research R1: Supabase Data API max rows (1,000 default), no plan rate limit (DIY 420 pre-request), Pro $25 incl. one Micro project, postgrest-js bulk upsert sends missing keys as null and retries GET/HEAD only (note 2026-12-29-R1-supabase-max-rows-upsert-defaults-plans)",
-    "2026-12-29: 14 calls 0.0.27 — Smartlead hold reconcile on a schedule: GET /v1/calls/holds/reconcile/smartlead/campaigns lists campaigns from the stored Smartlead holds (not CALLS_HOLD_CAMPAIGNS: not per vendor, can be *), n8n/hold-reconcile-smartlead.json reads every PAUSED page with the HTTP Request node's pagination ($pageCount from 0, read in n8n core's pagination helper) and posts complete reads to the reconcile route, report-only by default; tests mirror the stop rule / Code nodes / IFs against the routes with a fake Smartlead."
+    "2026-12-29: 14 calls 0.0.27 — Smartlead hold reconcile on a schedule: GET /v1/calls/holds/reconcile/smartlead/campaigns lists campaigns from the stored Smartlead holds (not CALLS_HOLD_CAMPAIGNS: not per vendor, can be *), n8n/hold-reconcile-smartlead.json reads every PAUSED page with the HTTP Request node's pagination ($pageCount from 0, read in n8n core's pagination helper) and posts complete reads to the reconcile route, report-only by default; tests mirror the stop rule / Code nodes / IFs against the routes with a fake Smartlead.",
+    "2026-12-30 research R2: PDL Job Posting Search as a non-ATS hiring source (endpoint, filters, size 1–100, spend headers from SDK source; 1 credit per returned posting and null first_seen semantics as search summary) — note, STACK row, 2 INSIGHTS, research ROADMAP, ROADMAP 03 signal-source rule"
   ],
   "next_steps": [
-    "Research next morning run: oldest track per research.tracks (R2, 2026-12-18). Open R2 questions only if the vendor / data hosts are reachable (2026-12-29: only raw.githubusercontent.com and registry.npmjs.org answered; vendor hosts proxy 403); otherwise the next oldest track. Still open elsewhere: Smartlead campaign-leads status filter / row shape (api.smartlead.ai ENOTFOUND 2026-12-28), FCC 24-17 consent wording and 2025 revocation rule status (fcc.gov ENOTFOUND 2026-12-27), R9 live Docker queue-mode run, Instantly skip_if_in_* server default, R1 live Supabase check (21000 on duplicate key in one chunk, null overwrite on merge for a missing columns key).",
+    "Research next morning run: oldest track per research.tracks (R3, 2026-12-19). Vendor docs hosts were proxy-blocked again on 2026-12-30 (PDL, Apollo, Clay, Lever, Greenhouse, Ashby, BuiltWith, EDGAR); codeload.github.com, raw.githubusercontent.com and registry.npmjs.org answered, so prefer vendors' SDK repos / packages. Still open elsewhere: Smartlead campaign-leads status filter / row shape (api.smartlead.ai ENOTFOUND 2026-12-28), FCC 24-17 consent wording (fcc.gov ENOTFOUND 2026-12-27), R9 live Docker queue-mode run, Instantly skip_if_in_* server default, R1 live Supabase check, R2 Clay / Apollo job-change detection and cost (Clay hosts DNS-blocked 2026-12-30).",
     "14 calls & AI voice (current, 0.0.27 on 2026-12-29: Smartlead hold reconcile route for campaigns + n8n schedule; 0.0.26 on 2026-12-28: Smartlead paused read for hold reconcile; 0.0.25 on 2026-12-27: AI-voice consent gate persisted with routes, always on in app_from_env; 0.0.23 on 2026-12-26: AI-voice outcomes end holds and early summary / escalated events parked until the call id is known done; earlier 0.0.21: API, Aircall tag intake with rep check, queue client + sync tick, transport, CLI, tick lock, sync route + n8n schedule, calling-hours gate, voice dispatch interface + fake + Aircall AI Voice Agent provider, persisted voice attempt ledger, AI-voice dispatch tick route + n8n schedule, ledger read + resolve routes, ai_voice_agent.* intake, leased e-mail holds persisted with a transactional outbox and wired through events / outcome routes with relay routes, the n8n hold-relay workflow (status_code classified by the service) and Aircall call.tagged dispositions ending holds via CallStore.once_with_holds done): 0.0.27 on 2026-12-29: reconcile campaigns route + n8n schedule hold-reconcile-smartlead.json (report only by default) done; next — the lemlist paused-lead read with its own reconcile route and a lemlist branch in the schedule; run the schedule once in report mode against a real Smartlead campaign before apply is turned on; confirm the Smartlead row shape (lead.id, status) and the status filter on one real response; consent feeds into /v1/calls/consent from 04 / 08 (a CRM opt-in field or form submission with its id as evidence) and a consent check in the human-dialer queue sync where the operator's policy needs one; Aircall `has_consent`-style vendor flags set from the stored record, never a default; an intake workflow pointing Aircall's webhook (call.* + ai_voice_agent.*) at /v1/calls/aircall/webhook; confirm extracted_data's live shape from one real delivery; a lead-zone hint from enrichment (04) or CRM (08) fed into /v1/calls/events timezone; Aircall intake hardening from R6 2026-12-22 (409 claimed -> 200 deferred + replay and 503 unconfigured -> 200 ignored done 2026-12-22, 0.0.19): still a shared per-company rate budget (configurable headroom below 120 / min, honour X-AircallApi-Reset), and a webhook-health check (GET /v1/webhooks active:false -> alert, re-enable with the stored events list).",
     "10 reporting (v0.1.0 shipped 2026-12-03) follow-ups: cross-channel funnel (person key = email or LinkedIn URL linked by exact identifiers, LinkedIn / call kinds from dated events, CRM meeting -> last touch in a lookback window + channels touched, HeyReach GetOverallStats reconciliation that never sums uniqueLeadsContacted per day — ROADMAP 10, R7 2026-12-04); vendor mappers into events / VendorAggregate (Smartlead leads-statistics pull + by-sent-time day-wise stats, Instantly analytics overview and webhook `variant` index -> variant name, HubSpot meetings with outcome options read per portal) once response shapes are confirmed; suggested SQL migrations for outbound_events / spend_lines used by weekly-report.json; a sequential (always-valid) A/B test or a fixed read date so daily re-reads cannot peek; maturity window learned from the observed reply-delay distribution.",
     "05 follow-ups (v0.1.0 shipped 2026-12-01): optional live Anthropic transport (stdlib urllib, opt-in, output_config.format, stop_reason checked before parse, timeout under the workflow's 60 s) scored on the eval set via clients_for= and wired into an app_from_env factory; one repair call on a parse error; grow the eval set with paraphrased injections the regex screen does not know and lines with harmless years; a batch endpoint only if per-row HTTP calls prove too slow.",
@@ -368,19 +369,11 @@
     "14: n8n/hold-reconcile-smartlead.json never imported into a live n8n and never run against Smartlead; the pagination parameters ($pageCount from 0, completeExpression, maxRequests) were read from n8n's master source on GitHub (HttpRequestV3 node, core pagination helper) on 2026-12-29, not tested in a running instance; Loop Over Items 'done' output carrying every fed-back item read from SplitInBatchesV3 source."
   ],
   "last_run": {
-    "date": "2026-12-29",
-    "commits": 3,
-    "notes": "Evening run, budget 3: calls 0.0.27 — reconcile campaigns route and n8n Smartlead hold reconcile schedule (offline tests only). n8n source read on raw.githubusercontent.com; Smartlead host not tried again (unreachable 2026-12-28)."
+    "date": "2026-12-30",
+    "commits": 1,
+    "notes": "Morning run, budget 1: research R2 PDL Job Posting Search (state folded into the research commit). Vendor hosts proxy-blocked; PDL SDK source read via codeload.github.com."
   },
   "run_log": [
-    {
-      "date": "2026-11-22",
-      "commits": 2,
-      "summary": "09 n8n reliability 0.0.9: POST /v1/dlq/{id}/resolve resolves the row's KeyStore key in the same call (landed -> committed, not landed -> released, replayed row with a fresh reservation -> in_flight, none -> not_reserved), README contrasts AWS Powertools idempotency (INPROGRESS re-run after expiry, record deleted on exception) with never re-running a stale key without a read-back; 134 offline tests; no live n8n.",
-      "sources": [
-        "https://raw.githubusercontent.com/aws-powertools/powertools-lambda-python/develop/docs/utilities/idempotency.md"
-      ]
-    },
     {
       "date": "2026-11-23",
       "commits": 2,
@@ -1076,6 +1069,20 @@
         "https://raw.githubusercontent.com/n8n-io/n8n/master/packages/nodes-base/nodes/SplitInBatches/v3/SplitInBatchesV3.node.ts — opened 2026-12-29",
         "https://registry.npmjs.org/n8n-nodes-base/latest — opened 2026-12-29 (3.7.5)"
       ]
+    },
+    {
+      "date": "2026-12-30",
+      "commits": 1,
+      "summary": "Morning run, budget 1. Research R2: PDL Job Posting Search as a hiring source for accounts without a public ATS board — POST /v5/job_posting/search (SDK 14.3.0, 2026-06-11), ES query or field params incl. first_seen / deactivated_date / last_verified ranges, is_active, title_role, company_website, size 1–100 + scroll_token, record shape untyped; spend reported in x-call-credits-spent / x-totallimit-* headers. Search summary: 1 credit per returned posting, first_seen null when live at first crawl, beta; Clay job-change signal frequency / credit conflict. Note, STACK row, 2 INSIGHTS, research ROADMAP (+ live-check question), ROADMAP 03 rule. Vendor hosts proxy 403 / DNS; nothing run live.",
+      "sources": [
+        "https://codeload.github.com/peopledatalabs/peopledatalabs-js/tar.gz/HEAD — opened 2026-12-30",
+        "https://codeload.github.com/peopledatalabs/peopledatalabs-python/tar.gz/refs/heads/main — opened 2026-12-30",
+        "https://registry.npmjs.org/peopledatalabs/-/peopledatalabs-14.8.0.tgz — re-read 2026-12-30 (job posting types)",
+        "https://docs.peopledatalabs.com/docs/faqs-job-posting-api — search summary, not opened",
+        "https://docs.peopledatalabs.com/docs/job-posting-data-overview — search summary, not opened",
+        "https://docs.peopledatalabs.com/docs/person-manual — search summary, not opened",
+        "https://university.clay.com/docs/job-change-signal-overview — search summary, not opened (DNS-blocked)"
+      ]
     }
   ],
   "research": {
@@ -1087,7 +1094,7 @@
       },
       "R2": {
         "name": "Signals & research",
-        "last_researched": "2026-12-18"
+        "last_researched": "2026-12-30"
       },
       "R3": {
         "name": "Enrichment & verification",
