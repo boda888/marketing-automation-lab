@@ -492,7 +492,19 @@ failed or refused campaign, any `missing` hold, or (report only) anything to res
 carries counts and campaign ids only. Checked by `tests/test_n8n_hold_reconcile.py`: the
 stop rule, Code nodes and IF rules mirrored in Python and run against the routes with a
 fake Smartlead; never imported into a live n8n and never sent to Smartlead.
-Not yet: lemlist's paused-lead read.
+
+**lemlist's paused read (0.0.28).** `GET /v1/calls/holds/reconcile/lemlist/campaigns` and
+`POST /v1/calls/holds/reconcile/lemlist` do the same for lemlist holds, from every page of
+`GET /campaigns/{id}/leads/?state=paused&offset=&limit=100` (basic auth). lemlist pages are
+bare lists of leads; each row's own `isPaused` decides (`false` rows are counted as
+`not_paused`, never resumed), a row without `_id` or a boolean `isPaused` refuses the read,
+and since there is no total to compare, the read ends only on a short page (a full last
+page needs the empty one after it) and a lead seen on two pages means the set moved under
+offset paging: refused with 422, nothing changes. A resume goes out as
+`POST /leads/start/{id}?campaignId=`. The shape comes from `@corsair-dev/lemlist` 0.1.0 on
+npm (request builder + response schema); developer.lemlist.com did not resolve from the
+build environment on 2026-12-30, so lemlist's own reference was not opened and no live
+lemlist call was made. Not yet: a lemlist branch in the n8n schedule.
 
 ### Persistence (`calls.store`)
 

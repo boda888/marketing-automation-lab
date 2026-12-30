@@ -146,23 +146,29 @@ class CampaignToRead:
 
 
 def campaigns_to_read(
-    holds: Iterable[Hold], now: datetime, ended_within: timedelta = ENDED_WITHIN
+    holds: Iterable[Hold],
+    now: datetime,
+    ended_within: timedelta = ENDED_WITHIN,
+    vendor: str = "smartlead",
 ) -> list[CampaignToRead]:
-    """The Smartlead campaigns a reconcile pass should read, from this lab's own holds.
+    """The `vendor`'s campaigns a reconcile pass should read, from this lab's own holds.
 
     Taken from the holds, not from `CALLS_HOLD_CAMPAIGNS`: that list is not per vendor
     (an id there may be a lemlist campaign) and can be `*`, and a campaign dropped from
     it may still hold leads whose resume never landed. A campaign is listed while any of
-    its Smartlead holds is `held`, or ended within `ended_within` of `now` (a resume
-    that never reached the vendor shows up in the next read; after that window the
-    campaign is no longer read). Counts are of the holds inside that window.
+    its holds for `vendor` (smartlead or lemlist) is `held`, or ended within
+    `ended_within` of `now` (a resume that never reached the vendor shows up in the next
+    read; after that window the campaign is no longer read). Counts are of the holds
+    inside that window.
     """
+    if vendor not in ("smartlead", "lemlist"):
+        raise ValueError(f"no paused-lead read for vendor {vendor!r}")
     if ended_within <= timedelta(0):
         raise ValueError("ended_within must be positive")
     since = now - ended_within
     counts: dict[str, dict[str, int]] = {}
     for h in holds:
-        if h.ref.vendor != "smartlead":
+        if h.ref.vendor != vendor:
             continue
         if h.state != "held" and (h.ended_at is None or h.ended_at < since):
             continue

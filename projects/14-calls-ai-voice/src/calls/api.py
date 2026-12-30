@@ -48,6 +48,9 @@
                                             (held, or ended in ?ended_within_days=30)
 ``POST /v1/calls/holds/reconcile/smartlead`` {campaign_id, pages, apply?} -> resume /
                                             missing / foreign (complete reads only)
+``GET  /v1/calls/holds/reconcile/lemlist/campaigns`` -> the same for lemlist holds
+``POST /v1/calls/holds/reconcile/lemlist``  {campaign_id, pages, apply?} -> the same, from
+                                            lemlist's `GET /campaigns/{id}/leads/` pages
 ``GET  /healthz``
 
 E-mail holds are off unless the app gets a ``HoldPlanner`` (``CALLS_HOLD_CAMPAIGNS``). Then an
@@ -91,7 +94,7 @@ from typing import Annotated, Any
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, lemlist_paused, smartlead_paused
 from .aircall import AircallQueueClient, Transport
 from .aircall_voice import AircallVoiceProvider
 from .cli import ConfigError, SyncConfig, config_from_env, run_tick
@@ -109,13 +112,7 @@ from .hold import (
 from .hours import CallingHours
 from .phone import normalise_phone
 from .queue import MapRow, QueueEntry, QueuePlan, plan_queue_sync
-from .smartlead_paused import (
-    PAGE_LIMIT,
-    IncompletePausedRead,
-    campaigns_to_read,
-    paused_page_request,
-    read_paused_pages,
-)
+from .smartlead_paused import IncompletePausedRead, campaigns_to_read
 from .store import HOLD_RESULTS, CallStore, task_to_doc
 from .tasks import CallTask, EngagementEvent, Lead, TransitionError
 from .ticklock import TickBusy
@@ -180,11 +177,11 @@ class HoldResultIn(BaseModel):
 
 class PausedPageIn(BaseModel):
     offset: int = Field(ge=0)  # the offset this page was requested at
-    body: Any  # Smartlead's page body as received: {total_leads, data: [...]}
+    body: Any  # the page body as received (Smartlead {total_leads, data}, lemlist a list)
 
 
-class SmartleadReconcileIn(BaseModel):
-    """Every page of `GET /campaigns/{id}/leads?status=PAUSED` for one campaign."""
+class PausedReconcileIn(BaseModel):
+    """Every paused-leads page of one campaign (Smartlead or lemlist, per route)."""
 
     campaign_id: str = Field(min_length=1, max_length=64)
     pages: list[PausedPageIn] = Field(min_length=1, max_length=500)
@@ -779,41 +776,38 @@ def create_app(
         items = store.expire_holds(planner, as_of)
         return {"expired": len(items), "queued": [outbox_json(i) for i in items]}
 
-    @app.get("/v1/calls/holds/reconcile/smartlead/campaigns", dependencies=auth)
-    def hold_reconcile_smartlead_campaigns(
-        ended_within_days: Annotated[int, Query(ge=1, le=365)] = 30,
-    ) -> dict:
-        """The campaigns a reconcile pass reads, each with its first page request
-        (`offset` 0; the caller steps it by `page_limit` until a short page)."""
+    readers = {"smartlead": smartlead_paused, "lemlist": lemlist_paused}
+
+    def _reconcile_campaigns(vendor: str, ended_within_days: int) -> dict:
         _holds_on()
+        reader = readers[vendor]
         todo = campaigns_to_read(
             store.load_holds().holds.values(),
             datetime.now(UTC),
             timedelta(days=ended_within_days),
+            vendor=vendor,
         )
         rows = [
             {"campaign_id": c.campaign_id,
              "holds": {"held": c.held, "released": c.released, "stopped": c.stopped},
-             "request": paused_page_request(c.campaign_id)}
+             "request": reader.paused_page_request(c.campaign_id)}
             for c in todo
         ]  # fmt: skip
-        return {"vendor": "smartlead", "page_limit": PAGE_LIMIT, "count": len(rows),
+        return {"vendor": vendor, "page_limit": reader.PAGE_LIMIT, "count": len(rows),
                 "campaigns": rows}  # fmt: skip
 
-    @app.post("/v1/calls/holds/reconcile/smartlead", dependencies=auth)
-    def hold_reconcile_smartlead(req: SmartleadReconcileIn) -> dict:
-        """Compare one campaign's paused leads with this lab's holds. An incomplete read
-        (gap, moving total, row without lead id / status) is refused with 422 and changes
-        nothing: reconcile against part of the set would resume or flag the wrong leads."""
+    def _reconcile(vendor: str, req: PausedReconcileIn) -> dict:
         planner = _holds_on()
         as_of = req.as_of or datetime.now(UTC)
         _aware(as_of, "as_of")
         try:
-            read = read_paused_pages(req.campaign_id, [(p.offset, p.body) for p in req.pages])
+            read = readers[vendor].read_paused_pages(
+                req.campaign_id, [(p.offset, p.body) for p in req.pages]
+            )
         except IncompletePausedRead as exc:
             raise HTTPException(422, f"incomplete paused read: {exc}") from None
         result, in_flight, queued = store.reconcile_holds(
-            planner, "smartlead", read.campaign_id, read.paused, as_of, apply=req.apply
+            planner, vendor, read.campaign_id, read.paused, as_of, apply=req.apply
         )
         return {
             "campaign_id": read.campaign_id,
@@ -827,6 +821,35 @@ def create_app(
                          "paused_at": h.paused_at.isoformat()} for h in result.missing],
             "queued": [outbox_json(i) for i in queued],
         }  # fmt: skip
+
+    @app.get("/v1/calls/holds/reconcile/smartlead/campaigns", dependencies=auth)
+    def hold_reconcile_smartlead_campaigns(
+        ended_within_days: Annotated[int, Query(ge=1, le=365)] = 30,
+    ) -> dict:
+        """The campaigns a reconcile pass reads, each with its first page request
+        (`offset` 0; the caller steps it by `page_limit` until a short page)."""
+        return _reconcile_campaigns("smartlead", ended_within_days)
+
+    @app.post("/v1/calls/holds/reconcile/smartlead", dependencies=auth)
+    def hold_reconcile_smartlead(req: PausedReconcileIn) -> dict:
+        """Compare one campaign's paused leads with this lab's holds. An incomplete read
+        (gap, moving total, row without lead id / status) is refused with 422 and changes
+        nothing: reconcile against part of the set would resume or flag the wrong leads."""
+        return _reconcile("smartlead", req)
+
+    @app.get("/v1/calls/holds/reconcile/lemlist/campaigns", dependencies=auth)
+    def hold_reconcile_lemlist_campaigns(
+        ended_within_days: Annotated[int, Query(ge=1, le=365)] = 30,
+    ) -> dict:
+        """The lemlist campaigns with holds, each with its first page request."""
+        return _reconcile_campaigns("lemlist", ended_within_days)
+
+    @app.post("/v1/calls/holds/reconcile/lemlist", dependencies=auth)
+    def hold_reconcile_lemlist(req: PausedReconcileIn) -> dict:
+        """As the Smartlead route, from lemlist pages (bare lists of leads with `_id` and
+        `isPaused`). A gap, a non-list body, a row without `_id` / boolean `isPaused`
+        or a lead on two pages is refused with 422 and changes nothing."""
+        return _reconcile("lemlist", req)
 
     @app.post("/v1/calls/holds/outbox/claim", dependencies=auth)
     def hold_claim(req: Annotated[HoldClaimRequest | None, Body()] = None) -> dict:
