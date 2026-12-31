@@ -21,9 +21,10 @@ for a person to read the ledger and resolve an `outcome_unknown` attempt without
 leased e-mail holds stored with the task change, their vendor requests in an outbox that
 the API opens, ends and hands to a relay — an n8n schedule
 ([`n8n/hold-relay-tick.json`](n8n/hold-relay-tick.json)) that sends them through the
-sequencer's API and reports the vendor's status code back, with a second schedule
-([`n8n/hold-reconcile-smartlead.json`](n8n/hold-reconcile-smartlead.json)) that checks
-those holds against Smartlead's paused leads.
+sequencer's API and reports the vendor's status code back, with reconcile schedules
+([`n8n/hold-reconcile-smartlead.json`](n8n/hold-reconcile-smartlead.json),
+[`n8n/hold-reconcile-lemlist.json`](n8n/hold-reconcile-lemlist.json)) that check those
+holds against each sequencer's paused leads.
 
 ## What exists
 
@@ -504,7 +505,23 @@ offset paging: refused with 422, nothing changes. A resume goes out as
 `POST /leads/start/{id}?campaignId=`. The shape comes from `@corsair-dev/lemlist` 0.1.0 on
 npm (request builder + response schema); developer.lemlist.com did not resolve from the
 build environment on 2026-12-30, so lemlist's own reference was not opened and no live
-lemlist call was made. Not yet: a lemlist branch in the n8n schedule.
+lemlist call was made.
+
+**The lemlist reconcile schedule (0.0.29).**
+[`n8n/hold-reconcile-lemlist.json`](n8n/hold-reconcile-lemlist.json) is the same pass as
+the Smartlead one, as its own workflow rather than a branch of it, so a lemlist credential
+or API fault (Stop and Error) never takes the Smartlead pass down with it, and each has its
+own watchdog check (`calls-hold-reconcile-lemlist`). The read sits behind an n8n Basic
+Auth credential (user empty, the lemlist API key as password) and pages with
+`offset = $pageCount * 100`; lemlist pages carry no total, so pagination stops only on a
+non-200, a body that is not a list or a short page — a campaign whose paused set is an
+exact multiple of 100 costs one extra, empty request. A lead paused during the read shows
+up twice under offset paging and the service refuses the read (422, `incomplete`); a lead
+resumed during the read can shift one row past the reader unseen, which can only show up
+as a `missing` alert or a resume left for the next pass, never as a wrong resume. Checked by
+`tests/test_n8n_hold_reconcile_lemlist.py` the same way as the Smartlead schedule (mirrors
+of the stop rule and Code / IF nodes run against the routes with a fake lemlist); never
+imported into a live n8n and never sent to lemlist.
 
 ### Persistence (`calls.store`)
 
