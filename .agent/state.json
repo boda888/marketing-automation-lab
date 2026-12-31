@@ -258,10 +258,11 @@
     "2026-12-29 research R1: Supabase Data API max rows (1,000 default), no plan rate limit (DIY 420 pre-request), Pro $25 incl. one Micro project, postgrest-js bulk upsert sends missing keys as null and retries GET/HEAD only (note 2026-12-29-R1-supabase-max-rows-upsert-defaults-plans)",
     "2026-12-29: 14 calls 0.0.27 — Smartlead hold reconcile on a schedule: GET /v1/calls/holds/reconcile/smartlead/campaigns lists campaigns from the stored Smartlead holds (not CALLS_HOLD_CAMPAIGNS: not per vendor, can be *), n8n/hold-reconcile-smartlead.json reads every PAUSED page with the HTTP Request node's pagination ($pageCount from 0, read in n8n core's pagination helper) and posts complete reads to the reconcile route, report-only by default; tests mirror the stop rule / Code nodes / IFs against the routes with a fake Smartlead.",
     "2026-12-30 research R2: PDL Job Posting Search as a non-ATS hiring source (endpoint, filters, size 1–100, spend headers from SDK source; 1 credit per returned posting and null first_seen semantics as search summary) — note, STACK row, 2 INSIGHTS, research ROADMAP, ROADMAP 03 signal-source rule",
-    "2026-12-30: 14 calls 0.0.28 — lemlist paused-lead read for hold reconcile: calls.lemlist_paused (request GET /campaigns/{id}/leads/?state=paused&offset&limit=100, complete read or IncompletePausedRead: offset 0 + no gaps, ends on a short page, a lead on two pages = set moved, isPaused per row decides), GET /v1/calls/holds/reconcile/lemlist/campaigns and POST /v1/calls/holds/reconcile/lemlist sharing one handler with the Smartlead routes; resumes queue POST /leads/start/{id}?campaignId=. Shape from @corsair-dev/lemlist 0.1.0."
+    "2026-12-30: 14 calls 0.0.28 — lemlist paused-lead read for hold reconcile: calls.lemlist_paused (request GET /campaigns/{id}/leads/?state=paused&offset&limit=100, complete read or IncompletePausedRead: offset 0 + no gaps, ends on a short page, a lead on two pages = set moved, isPaused per row decides), GET /v1/calls/holds/reconcile/lemlist/campaigns and POST /v1/calls/holds/reconcile/lemlist sharing one handler with the Smartlead routes; resumes queue POST /leads/start/{id}?campaignId=. Shape from @corsair-dev/lemlist 0.1.0.",
+    "2026-12-31: research R3 — MillionVerifier single API 400 emails/s per IP, bulk ≤ 2 files at a time / ≤ 1m emails per file; support: risky (catch_all / unknown) not deducted on the API, deducted-then-refunded on bulk; same address flips ok ↔ unknown between runs; ZeroBounce 50,000 / 10 s with 1 min block; PAYG prices both (practitioner table 2026-06-24). Note, STACK rows, 2 INSIGHTS, research ROADMAP."
   ],
   "next_steps": [
-    "Research next morning run: oldest track per research.tracks (R3, 2026-12-19). Vendor docs hosts were proxy-blocked again on 2026-12-30 (PDL, Apollo, Clay, Lever, Greenhouse, Ashby, BuiltWith, EDGAR); codeload.github.com, raw.githubusercontent.com and registry.npmjs.org answered, so prefer vendors' SDK repos / packages. Still open elsewhere: Smartlead campaign-leads status filter / row shape (api.smartlead.ai ENOTFOUND 2026-12-28), FCC 24-17 consent wording (fcc.gov ENOTFOUND 2026-12-27), R9 live Docker queue-mode run, Instantly skip_if_in_* server default, R1 live Supabase check, R2 Clay / Apollo job-change detection and cost (Clay hosts DNS-blocked 2026-12-30).",
+    "Research next morning run: oldest track per research.tracks (R4, 2026-12-20). Vendor docs hosts were proxy-blocked again on 2026-12-30/31 (PDL, Apollo, Clay, Lever, Greenhouse, Ashby, BuiltWith, EDGAR, MillionVerifier, ZeroBounce, Icypeas, BounceBan, NeverBounce); codeload.github.com, raw.githubusercontent.com and registry.npmjs.org answered, so prefer vendors' SDK repos / packages and practitioners' public GitHub READMEs. Still open elsewhere: Smartlead campaign-leads status filter / row shape (api.smartlead.ai ENOTFOUND 2026-12-28), FCC 24-17 consent wording (fcc.gov ENOTFOUND 2026-12-27), R9 live Docker queue-mode run, Instantly skip_if_in_* server default, R1 live Supabase check, R2 Clay / Apollo job-change detection and cost (Clay hosts DNS-blocked 2026-12-30).",
     "14 calls & AI voice (current, 0.0.28 on 2026-12-30: lemlist paused read + reconcile / campaigns routes; 0.0.27 on 2026-12-29: Smartlead hold reconcile route for campaigns + n8n schedule; 0.0.26 on 2026-12-28: Smartlead paused read for hold reconcile; 0.0.25 on 2026-12-27: AI-voice consent gate persisted with routes, always on in app_from_env; 0.0.23 on 2026-12-26: AI-voice outcomes end holds and early summary / escalated events parked until the call id is known done; earlier 0.0.21: API, Aircall tag intake with rep check, queue client + sync tick, transport, CLI, tick lock, sync route + n8n schedule, calling-hours gate, voice dispatch interface + fake + Aircall AI Voice Agent provider, persisted voice attempt ledger, AI-voice dispatch tick route + n8n schedule, ledger read + resolve routes, ai_voice_agent.* intake, leased e-mail holds persisted with a transactional outbox and wired through events / outcome routes with relay routes, the n8n hold-relay workflow (status_code classified by the service) and Aircall call.tagged dispositions ending holds via CallStore.once_with_holds done): 0.0.28 on 2026-12-30: lemlist paused read with its own reconcile + campaigns routes done; next — a lemlist branch in the n8n reconcile schedule (bare-list pages, stop on a short page, Basic Auth credential with an empty user); confirm on one real lemlist response that state=paused filters and rows carry _id + isPaused (developer.lemlist.com DNS-blocked 2026-12-30); run the schedule once in report mode against a real Smartlead campaign before apply is turned on; confirm the Smartlead row shape (lead.id, status) and the status filter on one real response; consent feeds into /v1/calls/consent from 04 / 08 (a CRM opt-in field or form submission with its id as evidence) and a consent check in the human-dialer queue sync where the operator's policy needs one; Aircall `has_consent`-style vendor flags set from the stored record, never a default; an intake workflow pointing Aircall's webhook (call.* + ai_voice_agent.*) at /v1/calls/aircall/webhook; confirm extracted_data's live shape from one real delivery; a lead-zone hint from enrichment (04) or CRM (08) fed into /v1/calls/events timezone; Aircall intake hardening from R6 2026-12-22 (409 claimed -> 200 deferred + replay and 503 unconfigured -> 200 ignored done 2026-12-22, 0.0.19): still a shared per-company rate budget (configurable headroom below 120 / min, honour X-AircallApi-Reset), and a webhook-health check (GET /v1/webhooks active:false -> alert, re-enable with the stored events list).",
     "10 reporting (v0.1.0 shipped 2026-12-03) follow-ups: cross-channel funnel (person key = email or LinkedIn URL linked by exact identifiers, LinkedIn / call kinds from dated events, CRM meeting -> last touch in a lookback window + channels touched, HeyReach GetOverallStats reconciliation that never sums uniqueLeadsContacted per day — ROADMAP 10, R7 2026-12-04); vendor mappers into events / VendorAggregate (Smartlead leads-statistics pull + by-sent-time day-wise stats, Instantly analytics overview and webhook `variant` index -> variant name, HubSpot meetings with outcome options read per portal) once response shapes are confirmed; suggested SQL migrations for outbound_events / spend_lines used by weekly-report.json; a sequential (always-valid) A/B test or a fixed read date so daily re-reads cannot peek; maturity window learned from the observed reply-delay distribution.",
     "05 follow-ups (v0.1.0 shipped 2026-12-01): optional live Anthropic transport (stdlib urllib, opt-in, output_config.format, stop_reason checked before parse, timeout under the workflow's 60 s) scored on the eval set via clients_for= and wired into an app_from_env factory; one repair call on a parse error; grow the eval set with paraphrased injections the regex screen does not know and lines with harmless years; a batch endpoint only if per-row HTTP calls prove too slow.",
@@ -371,24 +372,11 @@
     "14: the lemlist paused read (GET /campaigns/{id}/leads/?state=paused, limit / offset, bare array of {_id, isPaused, …}) is from @corsair-dev/lemlist 0.1.0 (third-party SDK on npm) and a search summary listing a `paused` lead state; developer.lemlist.com and api.lemlist.com were refused by the build environment's proxy on 2026-12-30, so lemlist's reference was not opened and no live call made. Whether this endpoint pages by offset at all, or caps limit differently, is unconfirmed."
   ],
   "last_run": {
-    "date": "2026-12-30",
+    "date": "2026-12-31",
     "commits": 1,
-    "notes": "Evening run, budget 1: calls 0.0.28 lemlist paused read + reconcile routes, state folded into the work commit. lemlist hosts proxy-blocked; shape read from @corsair-dev/lemlist on npm."
+    "notes": "Morning run, budget 1: research R3 (MillionVerifier limits / risky credits / unknown drift), state folded into the research commit. Vendor docs hosts proxy-blocked; main source a practitioner GitHub README."
   },
   "run_log": [
-    {
-      "date": "2026-11-24",
-      "commits": 1,
-      "summary": "Research R1: lookalike sourcing — Ocean.io v3 company search with lookalikeDomains (seed domains normalised, size ≤ 100 + searchAfter), node \"Return All\" throws at page 100 after up to 10,000 paid rows, 1 credit per result per node text vs 0.2 in a docs summary (conflict), no exclude field in packages; Clay ≤ 10 seeds + preview (search summary); Exa findSimilar deprecated → search(\"pages similar to\"); Explorium MCP 0.2.11 has no lookalike tool. ROADMAP 04 CRM-match item extended to exclude known accounts before paid people lookups. Vendor doc hosts DNS-blocked.",
-      "sources": [
-        "https://registry.npmjs.org/n8n-nodes-ocean/-/n8n-nodes-ocean-1.0.8.tgz (opened 2026-11-24)",
-        "https://registry.npmjs.org/ocean-agent-cli/-/ocean-agent-cli-0.1.12.tgz (opened 2026-11-24)",
-        "https://raw.githubusercontent.com/exa-labs/exa-py/master/exa_py/api.py (opened 2026-11-24)",
-        "https://pypi.org/pypi/exa-py/json (opened 2026-11-24)",
-        "https://files.pythonhosted.org/packages/8a/ac/8785325474d0b6675a19ef64f5c59c93df1a1b4cd6c09c5ef1faac48d596/explorium_mcp_server-0.2.11-py3-none-any.whl (opened 2026-11-24)",
-        "WebSearch: Clay / Ocean.io lookalike docs, changelog, community (summaries only; ocean.io, clay.com, docs.exa.ai, explorium hosts ENOTFOUND)"
-      ]
-    },
     {
       "date": "2026-11-24",
       "commits": 1,
@@ -1085,6 +1073,20 @@
         "https://registry.npmjs.org/@lemlist-official/cli (0.4.0 tarball: OpenAPI spec URL developer.lemlist.com/api-reference/openapi/v2.json, not reachable)",
         "web search summary of developer.lemlist.com export-campaign-leads / pause-lead pages (pages themselves not opened: ENOTFOUND)"
       ]
+    },
+    {
+      "date": "2026-12-31",
+      "commits": 1,
+      "summary": "Morning run, budget 1. Research R3: MillionVerifier rate limit and risky-credit rule from a practitioner's multi-provider verification tool README (centminmod/validate-emails): single API 400/s per IP, bulk 2 files at a time, ≤ 1m / 100 MB per file; support quote: risky not deducted on API, bulk refunds; same live mailbox ok on single vs unknown on bulk / re-checks; ZeroBounce 50,000 / 10 s then 1 min block; PAYG prices 2026-06-24. subresult list still open (only dns_error seen). No lab code change: 04 ladder already lets the newest conclusive check decide. Vendor hosts proxy 403 / DNS; nothing run live.",
+      "sources": [
+        "https://raw.githubusercontent.com/centminmod/validate-emails/master/readme.md — opened 2026-12-31",
+        "https://registry.npmjs.org/@activepieces/piece-millionverifier/-/piece-millionverifier-0.2.2.tgz — opened 2026-12-31",
+        "https://registry.npmjs.org/@pipeworx/mcp-millionverifier/-/mcp-millionverifier-0.2.2.tgz — opened 2026-12-31",
+        "https://registry.npmjs.org/-/v1/search?text=millionverifier — opened 2026-12-31",
+        "https://help.millionverifier.com/email-verification/email-verification-results — search summary, not opened",
+        "https://leadmagic.io/blog/does-millionverifier-charge-for-catch-all — search summary, not opened",
+        "https://www.zerobounce.net/docs/email-validation-api-quickstart/v2-status-codes — search summary, not opened"
+      ]
     }
   ],
   "research": {
@@ -1100,7 +1102,7 @@
       },
       "R3": {
         "name": "Enrichment & verification",
-        "last_researched": "2026-12-19"
+        "last_researched": "2026-12-31"
       },
       "R4": {
         "name": "Email infrastructure & sequencers",
