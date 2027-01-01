@@ -562,6 +562,7 @@ start without it; `CALLS_DB_PATH`, default `calls.db`). Bearer token on every ro
 | `POST /v1/calls/queue/plan` | `{as_of, queues: {rep: [{id, number, called, created_at}]}}` → `released` (due callbacks moved back to CALL) and the plan: `add`, `remove` (with reason), `map_upserts`, `conflicts`, `awaiting_outcome`, `foreign` |
 | `POST /v1/calls/queue/commit` | `{rows}` → the map rows written; a row is rejected unless its task exists and it matches that task's lead and phone |
 | `POST /v1/calls/queue/sync` | `{as_of?}` → one Aircall Power Dialer tick (the CLI's report, `counts` included); 409 while another tick holds the lock; 503 until the Aircall sync is configured |
+| `POST /v1/calls/aircall/webhooks/check` | `{apply?}` → is the Aircall intake hook still on: `findings` (`ok`, `disabled`, `reenabled`, `not_confirmed`, `events_drift`, `missing`, `duplicate`), `other_disabled` ids, `alert`; `apply` re-enables a disabled intake hook; 503 until `CALLS_AIRCALL_WEBHOOK_URL` / `_EVENTS` and the Aircall sync are set |
 | `POST /v1/calls/voice/dispatch` | `{as_of?, limit?, contexts?}` → one AI-voice tick (see above) plus `deferred_replay` counts; 503 until voice is configured |
 | `POST /v1/calls/aircall/deferred/replay` | AI-voice events parked during a claimed send → applied; `counts` per action (`deferred` = still claimed, kept; `duplicate` = processed meanwhile, dropped); 503 until voice is configured |
 | `GET /v1/calls/voice/attempts` | `?state=&limit=` → the voice attempt ledger with `claimed` per row |
@@ -608,6 +609,40 @@ HttpResponse` protocol (offline tests use an in-memory fake Aircall).
   HTTP date) or 60 s when absent. A wait over `max_wait_seconds` (90) is not slept: the run
   stops and every remaining call is reported `not_attempted` (the limit is per key).
 - `meta.next_page_link` is followed if present (up to 50 pages), only on the API's host.
+
+### Aircall webhook health (`calls.aircall_webhooks`, 0.0.30)
+
+Aircall retries a failing delivery (non-2xx or over 5 s) up to 50 times, then **switches the
+webhook off**. It turns the hook back on by itself only if a delivery succeeds within about
+12 h. After that, the intake stays silent: no `call.tagged` and no `ai_voice_agent.*`, so
+tasks and e-mail holds wait for dispositions that never arrive (research R6 2026-12-22).
+`check_webhooks(client, ExpectedWebhook(url, events), apply=False)` reads `GET /v1/webhooks`
+(≤ 50 per page, `meta.next_page_link` on the same host) and judges the lab's hook by its
+delivery URL:
+
+- `active: false` → `disabled`. With `apply` the check sends
+  `PUT /v1/webhooks/{id} {active: true, events: <configured list>}`. It never sends a PUT
+  without `events`, because Aircall then subscribes the hook to every event. The hook is
+  `reenabled` only when the answer shows it active with exactly those events. Any other
+  answer is `not_confirmed`. A 5xx or timeout after the PUT stays `disabled` (`unknown`)
+  and is not re-sent, because the next check reads the hook again;
+- an active hook whose events differ from the configured list → `events_drift`, with the
+  missing and extra names. This is only reported, so a human sees the change before the
+  list is overwritten;
+- no hook at the URL → `missing`. The check does not create one, because creating issues
+  a new token that the intake must be given. Several hooks at the URL → `duplicate`, because
+  every event then arrives twice;
+- disabled hooks of other integrations are listed by id in `other_disabled` and never
+  touched. A failed or rate-limited read → `unread`, never healthy;
+- every list row carries the hook's `token`, the intake's shared secret. It is dropped while
+  parsing and never reaches a report. `alert` is true for anything but one healthy hook,
+  a re-enable included.
+
+The field names come from the w6w Aircall app's source (developer.aircall.io was
+DNS-blocked), and the check has not been run against a live Aircall account. Env:
+`CALLS_AIRCALL_WEBHOOK_URL` (the URL Aircall delivers to) and `CALLS_AIRCALL_WEBHOOK_EVENTS`
+(comma-separated, the list the hook was created with). The Aircall API credentials are the
+queue sync's.
 
 ### HTTP transport and the sync CLI (`calls.transport`, `calls.cli`)
 

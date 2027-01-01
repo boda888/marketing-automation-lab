@@ -97,6 +97,7 @@ from pydantic import BaseModel, Field
 from . import __version__, lemlist_paused, smartlead_paused
 from .aircall import AircallQueueClient, Transport
 from .aircall_voice import AircallVoiceProvider
+from .aircall_webhooks import ExpectedWebhook, check_webhooks
 from .cli import ConfigError, SyncConfig, config_from_env, run_tick
 from .consent import BASES, MAX_EVIDENCE, ConsentConflict, ConsentPolicy, ConsentRecord
 from .dispositions import PayloadError, TagMap, apply_disposition, parse_aircall, verify_token
@@ -234,6 +235,10 @@ class SyncRequest(BaseModel):
     as_of: datetime | None = None  # default: the server's clock, not the caller's
 
 
+class WebhookCheckIn(BaseModel):
+    apply: bool = False  # false = report only; true = re-enable a disabled intake hook
+
+
 class VoiceDispatchRequest(BaseModel):
     as_of: datetime | None = None  # default: the server's clock
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
@@ -347,6 +352,7 @@ def create_app(
     end_reasons: EndReasonMap | None = None,
     summary_map: SummaryMap | None = None,
     hold_planner: HoldPlanner | None = None,
+    webhook_expected: ExpectedWebhook | None = None,
 ) -> FastAPI:
     if sync is not None and store.path == ":memory:":
         raise ValueError("the queue-sync route needs a database file for its tick lock")
@@ -361,6 +367,8 @@ def create_app(
             # the queue sync would put the same tasks in a human dialer queue: rung twice
             raise ValueError(f"voice_rep {voice_rep!r} has an Aircall user id in the queue sync")
         sync = replace(sync, voice_rep=voice_rep)  # the sync tick skips the voice rep
+    if webhook_expected is not None and sync is None:
+        raise ValueError("the webhook check uses the queue sync's Aircall credentials")
     app = FastAPI(title="14 calls", version=__version__)
     if rep_users is None and sync is not None:
         rep_users = sync.user_ids  # the queue sync's map also checks who tagged the call
@@ -545,6 +553,23 @@ def create_app(
             return run_tick(store, sync, as_of, transport=sync_transport)
         except TickBusy as exc:
             raise HTTPException(409, str(exc)) from None
+
+    @app.post("/v1/calls/aircall/webhooks/check", dependencies=auth)
+    def aircall_webhook_check(req: Annotated[WebhookCheckIn | None, Body()] = None) -> dict:
+        """Is Aircall still delivering to the intake? 200 with the check whenever Aircall
+        was asked (`alert: true` = tell a human); 503 when not configured. Tokens from the
+        list read are dropped while parsing and never appear in the answer."""
+        if webhook_expected is None or sync is None:
+            raise HTTPException(
+                503, "webhook check is not configured (CALLS_AIRCALL_WEBHOOK_URL / _EVENTS)"
+            )
+        client = AircallQueueClient(
+            sync_transport or UrllibTransport(timeout=sync.timeout),
+            sync.authorization,
+            base_url=sync.base_url,
+        )
+        apply = bool(req and req.apply)
+        return check_webhooks(client, webhook_expected, apply=apply).as_json()
 
     @app.post("/v1/calls/voice/dispatch", dependencies=auth)
     def voice_dispatch(req: Annotated[VoiceDispatchRequest | None, Body()] = None) -> dict:
@@ -970,6 +995,16 @@ def app_from_env() -> FastAPI:
         if voice is None:
             raise RuntimeError("CALLS_VOICE_SUMMARY_MAP is set but AI voice is not")
         summary_map = SummaryMap(json.loads(raw_summary))
+    webhook_expected = None
+    hook_url = os.environ.get("CALLS_AIRCALL_WEBHOOK_URL", "").strip()
+    hook_events = os.environ.get("CALLS_AIRCALL_WEBHOOK_EVENTS", "").strip()
+    if hook_url or hook_events:
+        if sync is None:
+            raise RuntimeError("the webhook check uses the queue sync's Aircall credentials")
+        try:
+            webhook_expected = ExpectedWebhook.parse(hook_url, hook_events)
+        except ValueError as exc:
+            raise RuntimeError(f"webhook check misconfigured: {exc}") from None
     return create_app(
         CallStore(path),
         api_token=token,
@@ -981,4 +1016,5 @@ def app_from_env() -> FastAPI:
         end_reasons=end_reasons,
         summary_map=summary_map,
         hold_planner=hold_planner_from_env(os.environ),
+        webhook_expected=webhook_expected,
     )
