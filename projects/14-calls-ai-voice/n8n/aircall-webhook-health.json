@@ -1,0 +1,318 @@
+{
+  "name": "14 calls: Aircall webhook health check",
+  "nodes": [
+    {
+      "id": "b8d4f3e2-0014-4c7a-9b20-000000000001",
+      "name": "Every 6 hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "notes": "Aircall re-enables a disabled webhook by itself only if a retried delivery succeeds within about 12 h. Checking every 6 h catches a disable while that window is still open, and again once it has closed."
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-9b20-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "as-calls_url",
+              "name": "calls_url",
+              "value": "http://calls:8014",
+              "type": "string"
+            },
+            {
+              "id": "as-reliability_url",
+              "name": "reliability_url",
+              "value": "http://reliability:8009",
+              "type": "string"
+            },
+            {
+              "id": "as-alert_url",
+              "name": "alert_url",
+              "value": "https://alerts.ops.example/hooks/n8n",
+              "type": "string"
+            },
+            {
+              "id": "as-apply_reenable",
+              "name": "apply_reenable",
+              "value": false,
+              "type": "boolean"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "notes": "apply_reenable false = report only. Set it to true after a first run shows the intake hook found by its URL with the expected events. The service then re-enables a disabled hook with the configured events list and never touches other integrations' hooks."
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-9b20-000000000003",
+      "name": "Check Aircall webhooks (POST /v1/calls/aircall/webhooks/check)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.calls_url }}/v1/calls/aircall/webhooks/check",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ apply: $('Config').first().json.apply_reenable === true }) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "notes": "Header Auth credential: Authorization = Bearer <CALLS_API_TOKEN>. No retry: the service already retries the read, and it does not re-send a re-enable whose answer was lost. The next check reads the hook again."
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-9b20-000000000004",
+      "name": "Check ran?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "status-200",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-9b20-000000000005",
+      "name": "Intake hook healthy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ok-true",
+              "leftValue": "={{ $json.body.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-9b20-000000000006",
+      "name": "Alert: Aircall webhook needs a look",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.alert_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'Aircall webhook check: the call intake hook is not plainly healthy (disabled, re-enabled, drifted events, missing, duplicate or unread). Dispositions may be lost until it is fixed. Execution ' + $execution.id, status: $json.body.status, mode: $json.body.mode, findings: ($json.body.findings || []).map(f => ({ kind: f.kind, webhook_id: f.webhook_id, missing_events: f.missing_events, extra_events: f.extra_events })), other_disabled: $json.body.other_disabled, reason: $json.body.reason }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Kinds, hook ids and event names only. The service drops each hook's token while parsing, so no secret can reach the alert channel. Continues on error so the heartbeat still pings, because the check itself ran."
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-9b20-000000000007",
+      "name": "Heartbeat ok (POST /v1/watchdog/checks/calls-aircall-webhooks/ping)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.reliability_url }}/v1/watchdog/checks/calls-aircall-webhooks/ping",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ signal: 'ok', execution: $execution.id }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "notes": "Pings only after a check that ran. Configure once in 09: PUT /v1/watchdog/checks/calls-aircall-webhooks {period_seconds: 21600, grace_seconds: 7200}."
+    },
+    {
+      "id": "b8d4f3e2-0014-4c7a-9b20-000000000008",
+      "name": "Stop: webhook check refused",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        880,
+        360
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'calls webhook check refused: HTTP ' + $json.statusCode + ' ' + JSON.stringify($json.body) }}"
+      },
+      "notes": "401 / 503 (check not configured) / 5xx or the service unreachable means a configuration fault. The Error Workflow (09 error-alert) sends the alert."
+    }
+  ],
+  "connections": {
+    "Every 6 hours": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Check Aircall webhooks (POST /v1/calls/aircall/webhooks/check)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Aircall webhooks (POST /v1/calls/aircall/webhooks/check)": {
+      "main": [
+        [
+          {
+            "node": "Check ran?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check ran?": {
+      "main": [
+        [
+          {
+            "node": "Intake hook healthy?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: webhook check refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Intake hook healthy?": {
+      "main": [
+        [
+          {
+            "node": "Heartbeat ok (POST /v1/watchdog/checks/calls-aircall-webhooks/ping)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert: Aircall webhook needs a look",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert: Aircall webhook needs a look": {
+      "main": [
+        [
+          {
+            "node": "Heartbeat ok (POST /v1/watchdog/checks/calls-aircall-webhooks/ping)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "errorWorkflow": "REPLACE_error_alert_workflow_id",
+    "saveDataErrorExecution": "all"
+  },
+  "pinData": {}
+}

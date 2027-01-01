@@ -644,6 +644,14 @@ DNS-blocked), and the check has not been run against a live Aircall account. Env
 (comma-separated, the list the hook was created with). The Aircall API credentials are the
 queue sync's.
 
+`n8n/aircall-webhook-health.json` runs the check every 6 h. Aircall re-enables a disabled
+hook by itself only within about 12 h, so the check catches a disable while that window is
+still open. A 200 answer with `ok` pings the 09 watchdog. Anything else sends an alert with
+the finding kinds, hook ids and event names, then pings. A 401 / 503 / 5xx stops the
+workflow, and the Error Workflow reports it. `apply_reenable` in the Config node is `false`
+(report only) until a first run shows the right hook. Configure the watchdog once:
+`PUT /v1/watchdog/checks/calls-aircall-webhooks {period_seconds: 21600, grace_seconds: 7200}`.
+
 ### HTTP transport and the sync CLI (`calls.transport`, `calls.cli`)
 
 `UrllibTransport` is the real `send()` (stdlib, no dependency): every status comes back as a
