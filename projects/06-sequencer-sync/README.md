@@ -169,7 +169,7 @@ the campaign). Any failed count, a short or excess total, or a body without coun
 batch `outcome_unknown`: keys stay reserved and `reconcile()` settles which leads landed —
 the answer never says which one failed. Counts land in `batches[].detail`.
 
-**Invite ledger (`sequencer.invites`, 0.1.1; error verdicts 0.1.2).** `used_this_week` should not be a counter
+**Invite ledger (`sequencer.invites`, 0.1.1; error verdicts 0.1.2; vendor reset hour 0.1.3).** `used_this_week` should not be a counter
 you reset on Monday. `InviteLedger` keeps every invite the lab sent (sender, profile, time,
 vendor invite id) and derives what no LinkedIn tool reports (research R5, 2026-11-17):
 
@@ -196,7 +196,12 @@ The cancel call itself is the vendor's (Unipile v2 `POST …/relation-requests/{
 HeyReach and Aimfox expose none). Windows, the 21-day cut-off / re-invite block, the
 Monday reset (`week_starts`, or `None` for a 7-day cooldown) and the 3-in-24-h rule are
 `InvitePolicy` defaults taken from vendor guidance and open-source outreach engines' code
-(R5 2026-11-17, 2026-12-21), not LinkedIn rules. Until 0.1.2 a single `cannot_resend_yet`
+(R5 2026-11-17, 2026-12-21), not LinkedIn rules. The reset is Monday 00:00 UTC unless
+`week_start_hour` / `week_timezone` (IANA, DST followed) move it:
+`InvitePolicy.heyreach()` releases a full sender at Monday 02:00 America/Los_Angeles
+(10:00 UTC in winter, 09:00 in summer), the time HeyReach's own posts give for the reset
+that ends its Cooldown Mode (R5 2027-01-02, search summaries — the help article says only
+"next Monday"; confirm with the vendor before relying on it). Until 0.1.2 a single `cannot_resend_yet`
 marked the whole sender full for a week — the failure one engine logged on a healthy
 account. Only connect errors go in: a rate-limited *message* does not stop invites.
 `ledger.errors` is plain data for the caller to persist next to the invite records.

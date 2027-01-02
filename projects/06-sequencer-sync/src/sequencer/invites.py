@@ -15,8 +15,13 @@ What the lab keeps itself, because no LinkedIn tool reports it (research R5, 202
   blocks that *profile* for ``reinvite_block_days``; the *sender* is full only on a 429
   ``too_many_requests`` to a connect, or when ``distinct_block_threshold`` different profiles
   were blocked within 24 h with no successful send in between (the profiles kept as
-  evidence). A full sender stays full until the next week start (UTC; one team saw the cap
-  clear "the following Monday") or, with ``week_starts=None``, ``limit_cooldown_days``.
+  evidence). A full sender stays full until the next week start (one team saw the cap
+  clear "the following Monday") or, with ``week_starts=None``, ``limit_cooldown_days``. The
+  week start defaults to Monday 00:00 UTC; ``week_start_hour`` / ``week_timezone`` move it,
+  e.g. ``InvitePolicy.heyreach()`` = Monday 02:00 America/Los_Angeles, the time HeyReach's
+  own posts give for the reset that ends its Cooldown Mode (research R5 2027-01-02, search
+  summaries; the help article itself says only "next Monday"). Releasing a sender before
+  the vendor does costs nothing but refused connects, which then count as fresh evidence.
 - **Stale invites are withdrawn for hygiene, and re-invites wait.** Pending invites older than
   ``stale_after_days`` are planned for withdrawal (Unipile v2:
   ``POST /v2/{account_id}/users/me/relation-requests/{id}/cancel``; HeyReach / Aimfox expose
@@ -33,6 +38,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from enum import StrEnum
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .linkedin import SenderAccount
 from .models import normalise_linkedin_url
@@ -109,9 +115,22 @@ class InvitePolicy:
     stale_after_days: int = 21
     reinvite_block_days: int = 21
     limit_cooldown_days: int = 7
-    week_starts: int | None = 0  # weekday (Monday = 0) a full sender clears, UTC; None = cooldown
+    week_starts: int | None = 0  # weekday (Monday = 0) a full sender clears; None = cooldown
     distinct_block_threshold: int = 3
     distinct_block_window_hours: int = 24
+    week_start_hour: int = 0  # wall-clock hour of the release in week_timezone
+    week_timezone: str = "UTC"  # IANA zone, DST followed (Monday 02:00 PT = 09:00 / 10:00 UTC)
+
+    @classmethod
+    def heyreach(cls, **overrides: object) -> InvitePolicy:
+        """Week start at HeyReach's reported reset: Monday 02:00 America/Los_Angeles."""
+        values: dict[str, object] = {
+            "week_starts": 0,
+            "week_start_hour": 2,
+            "week_timezone": "America/Los_Angeles",
+        }
+        values.update(overrides)
+        return cls(**values)  # type: ignore[arg-type]
 
     def __post_init__(self) -> None:
         if min(self.window_days, self.stale_after_days, self.limit_cooldown_days) < 1:
@@ -122,14 +141,26 @@ class InvitePolicy:
             raise ValueError("week_starts is a weekday 0..6 or None")
         if self.distinct_block_threshold < 2 or self.distinct_block_window_hours < 1:
             raise ValueError("distinct-block rule needs >= 2 profiles over >= 1 hour")
+        if not 0 <= self.week_start_hour <= 23:
+            raise ValueError("week_start_hour is 0..23")
+        try:
+            ZoneInfo(self.week_timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown week_timezone: {self.week_timezone!r}") from exc
 
     def full_until(self, at: datetime) -> datetime:
         """When a sender found full at ``at`` may try connects again."""
         if self.week_starts is None:
             return at + timedelta(days=self.limit_cooldown_days)
-        day = at.astimezone(UTC).date()
-        ahead = (self.week_starts - day.weekday()) % 7 or 7
-        return datetime.combine(day + timedelta(days=ahead), time(0), tzinfo=UTC)
+        zone = ZoneInfo(self.week_timezone)
+        day = at.astimezone(zone).date()
+        start = day + timedelta(days=(self.week_starts - day.weekday()) % 7)
+        release = datetime.combine(start, time(self.week_start_hour), tzinfo=zone)
+        if release <= at:  # on the week-start day itself, at or after the hour: next week
+            release = datetime.combine(
+                start + timedelta(days=7), time(self.week_start_hour), tzinfo=zone
+            )
+        return release.astimezone(UTC)
 
 
 @dataclass(frozen=True)

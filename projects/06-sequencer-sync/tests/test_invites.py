@@ -242,3 +242,42 @@ def test_unknown_codes_and_bad_inputs():
     assert sunday.full_until(NOW) == datetime(2026, 11, 22, tzinfo=UTC)
     monday = datetime(2026, 11, 23, 0, 0, tzinfo=UTC)
     assert InvitePolicy().full_until(monday) == datetime(2026, 11, 30, tzinfo=UTC)
+
+
+def test_week_start_hour_and_timezone_move_the_release():
+    # Found full on Sunday 2026-11-22 20:00 UTC: UTC policy clears at Monday 00:00 UTC.
+    sunday_evening = datetime(2026, 11, 22, 20, 0, tzinfo=UTC)
+    assert InvitePolicy().full_until(sunday_evening) == datetime(2026, 11, 23, tzinfo=UTC)
+    # HeyReach: Monday 02:00 Los Angeles = 10:00 UTC in November (PST, UTC-8).
+    heyreach = InvitePolicy.heyreach()
+    assert heyreach.full_until(sunday_evening) == datetime(2026, 11, 23, 10, 0, tzinfo=UTC)
+    # Monday 05:00 UTC is still Sunday 21:00 in LA: released the same Monday, not a week later.
+    monday_early = datetime(2026, 11, 23, 5, 0, tzinfo=UTC)
+    assert InvitePolicy().full_until(monday_early) == datetime(2026, 11, 30, tzinfo=UTC)
+    assert heyreach.full_until(monday_early) == datetime(2026, 11, 23, 10, 0, tzinfo=UTC)
+    # Exactly at the release instant, or after it: next week.
+    released = datetime(2026, 11, 23, 10, 0, tzinfo=UTC)
+    assert heyreach.full_until(released) == datetime(2026, 11, 30, 10, 0, tzinfo=UTC)
+    # Summer (PDT, UTC-7): the same wall-clock hour is 09:00 UTC.
+    july = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
+    assert heyreach.full_until(july) == datetime(2026, 7, 20, 9, 0, tzinfo=UTC)
+    # Overrides keep the rest of the HeyReach defaults; results always come back in UTC.
+    assert InvitePolicy.heyreach(week_start_hour=3).full_until(sunday_evening) == datetime(
+        2026, 11, 23, 11, 0, tzinfo=UTC
+    )
+    assert heyreach.full_until(sunday_evening).tzinfo is UTC
+    with pytest.raises(ValueError):
+        InvitePolicy(week_start_hour=24)
+    with pytest.raises(ValueError):
+        InvitePolicy(week_timezone="Mars/Olympus_Mons")
+
+
+def test_ledger_holds_a_heyreach_sender_until_its_pacific_reset():
+    sunday_evening = datetime(2026, 11, 22, 20, 0, tzinfo=UTC)
+    ledger = InviteLedger(policy=InvitePolicy.heyreach())
+    ledger.record_limit_error(1, sunday_evening)
+    assert ledger.full_until(1, datetime(2026, 11, 23, 9, 59, tzinfo=UTC)) is not None
+    assert ledger.full_until(1, datetime(2026, 11, 23, 10, 0, tzinfo=UTC)) is None
+    sender = SenderAccount(account_id=1, name="s1", weekly_invite_budget=100)
+    held = ledger.apply([sender], datetime(2026, 11, 23, 9, 0, tzinfo=UTC))[0]
+    assert held.used_this_week == 100
